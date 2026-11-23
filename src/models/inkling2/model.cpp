@@ -136,6 +136,16 @@ uint64_t session_device_bytes(const Geometry& g, int64_t context, bool fp8, int6
     return session_bytes(g, context, fp8) - (uint64_t) global * per_pos * (uint64_t) (context - resident);
 }
 
+uint64_t session_host_bytes(const Geometry& g, int64_t context, bool fp8, int64_t resident) {
+    if (resident <= 0 || resident >= context) return 0;
+    int global = 0;
+    for (const Visit& v : g.visits)
+        if (!g.swa[(size_t) v.layer]) global += 1;
+    const uint64_t elem = fp8 ? 1 : 2;
+    const uint64_t per_pos = 2ull * kKvHeads * kHeadDim * elem;
+    return (uint64_t) global * per_pos * (uint64_t) (context - resident);
+}
+
 InklingModel::InklingModel() = default;
 
 InklingModel::~InklingModel() {
@@ -549,6 +559,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                     return fail(err + hint);
                 }
                 has_spill_ = spill_.any();
+                elastic_ = (kv_res_ > 0) || (keep < 0 && want > core::kElasticKvBase);
                 if (has_spill_) {
                     // the RAM experts, the most routed first (the profile's order; without one, higher-visit layers first in turn)
                     for (const auto& [l, e] : rank)
@@ -585,6 +596,9 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         }
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
+        if (kv_res_ > 0)
+            basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
+                              (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, kv_res_) / (double) kGiB);
         if (model::Result r = size_pool(0, free_b); !r.ok()) return r;
         ctx_ = want;
         }
