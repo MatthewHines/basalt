@@ -442,7 +442,7 @@ public:
             if (ok && cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) ok = false;
         arena_rem_[0] = arena_rem_[1] = 0;
         if (!ok) {
-            err = "out of device memory for the session";
+            if (err.empty()) err = "out of device memory for the session";
             return false;
         }
         // the scratch every session of the model shares: the first session makes it
@@ -1156,6 +1156,14 @@ public:
     // caches back (resume_trims): the caches give back the cells past what the prompt needs (never below the base), and the
     // RAM experts come back to the card while it has room. Any other resume leaves both as they are.
     bool restart_positions(int64_t positions, int64_t at) {
+        if (m_.kv_resident() > 0) {   // streaming: the resident slice and the host tail are mapped by design and stay put
+                                      // (trimming below the base would unmap live cache, and ensure cannot re-map past the host boundary)
+            if (m_.promoted() < m_.spill().spilled && !m_.lent()) {
+                cudaStreamSynchronize(stream_);
+                m_.promote(kElasticKeep);
+            }
+            return !m_.wedged();
+        }
         const int64_t keep = kept_positions(positions, kv_step(), kv_step(), m_.context());
         if (at > 0 && !resume_trims(keep, backed_)) return true;
         if (!feed_heat()) return false;

@@ -121,6 +121,23 @@ bool ElasticArray::back_host(uint64_t bytes, std::string& err) {
         err = "the array is full";
         return false;
     }
+    const uint64_t hg = vmm::host_granularity();
+    if (hg == 0) {
+        err = "host backing needs virtual memory management";
+        return false;
+    }
+    // the host tail must be host-granularity aligned: pad the end up (into the reservation) so `map_host` fits
+    if (bytes % hg) {
+        const uint64_t padded = (bytes + hg - 1) / hg * hg;
+        if (padded <= reserved_) {
+            bytes = padded;
+        } else if (reserved_ % hg == 0) {
+            bytes = reserved_;
+        } else {
+            err = "the host tail cannot be padded to the host granularity inside the reservation";
+            return false;
+        }
+    }
     if (host_start_ == kNoHost) host_start_ = backed_;
     const uint64_t kHostPiece = 2ull << 30;   // the driver's single host allocation limit
     uint64_t at = backed_;
@@ -131,7 +148,6 @@ bool ElasticArray::back_host(uint64_t bytes, std::string& err) {
             err = "out of host memory for the streamed range";   // what was mapped before stays backed
             return false;
         }
-        cudaMemset(base_ + at, 0, n);
         extents_.push_back({at, n, h, true});
         backed_ = at + n;
         at = backed_;
