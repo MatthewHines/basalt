@@ -125,6 +125,17 @@ uint64_t shared_bytes(const Geometry& g, bool drafter, bool head, int sessions) 
            (head ? kernels::sampler_wide_bytes((int) g.n_vocab) : 0);
 }
 
+uint64_t session_device_bytes(const Geometry& g, int64_t context, bool fp8, int64_t resident) {
+    if (resident <= 0 || resident >= context) return session_bytes(g, context, fp8);
+    int global = 0;
+    for (const Visit& v : g.visits)
+        if (!g.swa[(size_t) v.layer]) global += 1;
+    const uint64_t elem = fp8 ? 1 : 2;
+    const uint64_t per_pos = 2ull * kKvHeads * kHeadDim * elem;
+    // the cells past the resident bound home in RAM: the plan charges the card only its share
+    return session_bytes(g, context, fp8) - (uint64_t) global * per_pos * (uint64_t) (context - resident);
+}
+
 InklingModel::InklingModel() = default;
 
 InklingModel::~InklingModel() {

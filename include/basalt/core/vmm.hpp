@@ -27,6 +27,10 @@ void release_range(uint8_t* va, uint64_t bytes);
 /// Returns the handle (0 on failure). `out_of_memory`, when given, is set when the failure was the device lacking the
 /// memory and nothing was allocated or mapped; any other failure may leave the range in an unknown state.
 unsigned long long map(uint8_t* va, uint64_t bytes, bool* out_of_memory = nullptr);
+/// Backs `[va, va + bytes)` with a new physical allocation in host NUMA memory: the bytes live in RAM and both the
+/// CPU and the current device reach them at `va` (the GPU over the bus).  `va` and `bytes` must fit the host
+/// allocation's granularity.  Returns the handle (0 on failure: nothing is left mapped).
+unsigned long long map_host(uint8_t* va, uint64_t bytes);
 /// Unmaps what `map` mapped there and frees its physical memory.  The caller has made sure no work reads it.
 bool unmap(uint8_t* va, uint64_t bytes, unsigned long long handle);
 /// A physical allocation of `bytes` on the current device, mapped nowhere yet (0 on failure): one backing that

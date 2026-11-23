@@ -405,14 +405,18 @@ public:
             c.ring = g_.swa[(size_t) v.layer];
             c.cap = visit_cells(c.ring, (int64_t) g_.window, ctx);
             const size_t bytes = (size_t) kKvHeads * (size_t) c.cap * visit_row_bytes(c.ring);
-            if (!c.ring) {   // the range of the whole context reserved, backed from the card's KV pool as the conversation grows
+            if (!c.ring && m_.elastic()) {   // the elastic KV: the range reserved, its first cells backed
+                                             // (--kv-resident: the base is the resident bound and the tail homes in RAM)
+                const int64_t base_cells = m_.kv_resident() > 0 ? m_.kv_resident() : core::kElasticKvBase;
                 for (int j = 0; j < 2; ++j) {
                     auto a = std::make_unique<core::ElasticArray>();
-                    if (ok && !a->open(bytes, err, 1)) ok = false;
+                    if (ok && (!a->open(bytes, err, 1) || !a->ensure(cell_bytes() * (uint64_t) base_cells, 0, err) ||
+                               (m_.kv_resident() > 0 && !a->back_host(bytes, err)))) ok = false;
                     (j ? c.v : c.k) = a->data();
                     elastic_.push_back(std::move(a));
                     elastic_card_.push_back(slot_card_[(size_t) v.slot]);
                 }
+                backed_ = m_.kv_resident() > 0 ? m_.context() : core::kElasticKvBase;
             } else {
                 c.k = alloc(bytes, ok);
                 c.v = alloc(bytes, ok);
