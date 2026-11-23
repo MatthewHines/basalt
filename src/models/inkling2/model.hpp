@@ -118,6 +118,8 @@ public:
     /// KV's base (core/elastic_kv.hpp).
     bool has_spill() const { return has_spill_; }
     bool elastic() const { return elastic_; }
+    /// The cells of K/V each attention layer keeps in VRAM (--kv-resident, per session; 0: all on the card).
+    int64_t kv_resident() const { return kv_res_; }
     /// Whether the RAM experts come back to the card as copies while it has room beyond its spare: any spill the context
     /// made (not --expert-cache), static or elastic.
     bool copies() const { return has_spill_ && flags_.expert_cache <= 0; }
@@ -300,6 +302,7 @@ private:
     uint64_t spare_ = 0;   ///< --vram-reserve-mib: the free VRAM the copies leave (0: each step's own default)
     bool lent_ = false;
     bool wedged_ = false;
+    int64_t kv_res_ = 0;   // --kv-resident cells per attention layer (0: all on the card)
     std::vector<std::pair<int32_t, int32_t>> spill_order_;
     std::vector<void*> copy_;
     CopyHeat heat_;
@@ -380,5 +383,8 @@ uint64_t pool_bytes(const Geometry& g, int64_t positions, bool fp8, bool int8, u
 /// The device bytes every session shares once on a card: the forward's scratch, the prompt path, the drafter's tap (the
 /// first card's) and, on the card that draws (`head`), the sampler's list for a request without a top-k limit.
 uint64_t shared_bytes(const Geometry& g, bool drafter, bool head);
+/// The share of `session_bytes` the card holds when each attention layer keeps `resident` cells and the cells past
+/// them home in RAM (`--kv-resident`; 0 or `resident >= context`: all of it, as today).
+uint64_t session_device_bytes(const Geometry& g, int64_t context, bool fp8, int64_t resident);
 
 }  // namespace basalt::models::inkling2
