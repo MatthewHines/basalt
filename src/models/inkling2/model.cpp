@@ -435,6 +435,17 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         const int64_t want = req.max_context > 0 ? req.max_context : kDefaultContext;
         if (want < 1024 || (g.context_length > 0 && want > g.context_length))
             return fail("--max-context " + std::to_string(want) + " is outside 1,024 .. " + std::to_string(g.context_length));
+        kv_res_ = req.kv_resident;
+        if (kv_res_ < 0) return fail("--kv-resident must be >= 0");
+        if (kv_res_ > 0 && kv_res_ < 1024) return fail("--kv-resident keeps at least 1,024 cells on the card");
+        kv_idle_s_ = req.kv_idle_demote_seconds;   // S2 policy config; nothing consumes it until the session wiring (M2)
+        if (kv_idle_s_ < 0) return fail("--kv-idle-demote-seconds must be >= 0");
+        kv_keep_warm_ = req.kv_keep_warm_cells;
+        if (kv_keep_warm_ < 0) return fail("--kv-keep-warm-cells must be >= 0");
+        if (kv_res_ >= want) kv_res_ = 0;   // every cell stays on the card anyway: off
+        if (kv_res_ > 0 && cut_ > 0) return fail("inkling2: --kv-resident is one card; the layer split keeps every cache on its card");
+        if (kv_res_ > 0 && !core::vmm::supported()) return fail("inkling2: --kv-resident needs virtual memory management");
+        if (kv_res_ > 0) elastic_ = true;   // the sessions' full caches become elastic arrays with a host tail
         // the spare the sessions are sized against: the asked reserve (--vram-reserve-mib, the card's own otherwise),
         // less what the image encoder staged on the card (its kernels' modules, capped at a quarter of the card's spare)
         const uint64_t spare_base = spare_ ? spare_ : kCardSpare;

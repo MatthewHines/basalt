@@ -123,6 +123,8 @@ public:
     /// Whether the RAM experts come back to the card as copies while it has room beyond its spare: any spill the context
     /// made (not --expert-cache), static or elastic.
     bool copies() const { return has_spill_ && flags_.expert_cache <= 0; }
+    int64_t kv_idle_demote_seconds() const { return kv_idle_s_; }      // S2: 0 keeps today's behavior (feature off)
+    int64_t kv_keep_warm_cells() const { return kv_keep_warm_; }
     /// Copies RAM experts to the card, the highest ranked first (copy_heat.hpp), while `keep_free` bytes stay free; their
     /// blob table entries point at the copies. A map the card refuses reads the card again, and copies go back, the lowest
     /// ranked first, until `keep_free` is free. Bytes copied.
@@ -303,6 +305,8 @@ private:
     bool lent_ = false;
     bool wedged_ = false;
     int64_t kv_res_ = 0;   // --kv-resident cells per attention layer (0: all on the card)
+    int64_t kv_idle_s_ = 0;         // --kv-idle-demote-seconds (S2; 0: retire policy off)
+    int64_t kv_keep_warm_ = 8192;   // --kv-keep-warm-cells (S2: newest cells kept device-backed through a retire)
     std::vector<std::pair<int32_t, int32_t>> spill_order_;
     std::vector<void*> copy_;
     CopyHeat heat_;
