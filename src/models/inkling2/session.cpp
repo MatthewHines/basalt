@@ -536,6 +536,7 @@ public:
         }
         if (!admit(err)) return {model::Status::Error, "inkling2: " + err};
         const Admitted held{*this};
+        rewarm_incoming(r.pos, r.pos + r.n_tokens);   // S2 R4: the span comes home before the first token
         hist_.resize((size_t) r.pos);
         if (r.pos == 0) stale_ = true;
         for (int t0 = 0; t0 < r.n_tokens; t0 += kWindowRows) {
@@ -616,14 +617,45 @@ protected:
     bool batch_ready() const override { return !m_.wedged(); }
     bool batch_key_per_seg() const override { return false; }
     bool batch_reserve(const model::DecodeRequest& r, std::string& err) override {
-        if (stale_) {
-            err = stale().message;
-            return false;
+        if (!ensure_positions(r.pos + r.n_tokens, err)) return false;
+        if (stale_) { err = stale().message; return false; }
+        rewarm_incoming(r.pos, r.pos + r.n_tokens);   // S2 R4: the span comes home before the first token
+        return true;
+    }
+    // S2 wake re-warm (R4, spans only): the incoming span comes back to the card BEFORE the first token.
+    // Reads host_runs() (mirror law of the retire): host bytes are whatever the extent table says, never a
+    // region inferred from host_start(). Span = [pos_lo, pos_hi + one step), capped at the context; ends on
+    // the grid; moves only as far as the card affords WITHOUT touching the grow floor (held_free law, same
+    // as ensure). A refused move is fine — the cell stays host-backed and reads at host speed, and the next
+    // request tries again. Re-warming an already-warm span is a cheap no-op (no host runs intersect), so the
+    // call sites do not gate on retired state — the extent table is the truth. History re-warm is OQ-3.
+    void rewarm_incoming(int64_t pos_lo, int64_t pos_hi) {
+        if (elastic_.empty() || pos_hi <= pos_lo) return;
+        const int64_t hi = std::min<int64_t>(m_.context(), pos_hi + kElasticKvStep);
+        const uint64_t cb = cell_bytes();
+        uint64_t moved = 0;
+        size_t free0 = 0, total = 0;
+        cudaMemGetInfo(&free0, &total);
+        for (auto& a : elastic_) {
+            const uint64_t gran = a->granularity();
+            if (gran == 0) continue;   // plain fallback arrays: no granules, nothing to move (same law as retire)
+            const uint64_t s_lo = (uint64_t)pos_lo * cb, s_hi = (uint64_t)hi * cb;
+            for (const auto& [off, bytes] : a->host_runs()) {
+                const uint64_t s = std::max(off, s_lo / gran * gran);
+                const uint64_t e = std::min(off + bytes, (s_hi + gran - 1) / gran * gran);
+                if (e <= s) continue;
+                const core::MoveResult r = a->rehome(s, e - s, m_.held_free(kElasticKeep));
+                moved += r.moved * gran;   // moved counts granules; a refusal mid-way still moved what it could
+            }
         }
-        return ensure_positions(r.pos + r.n_tokens, err);
-    // S2 retire (R2/R3): every array's device backing moves to host backing down to the keep-warm window. The arrays'
-    // front doors consume the sync hook above, so nothing moves over a running window; a bracket that sticks is the
-    // array's to repair at the next gate (S1 law), never fatal here — freed counts only what moved.
+        if (moved) {
+            size_t free1 = 0;
+            cudaMemGetInfo(&free1, &total);
+            basalt::log::info("inkling2", "kv warm: %.2f GiB of this lane's cache returned to the card (span %lld cells, %.2f -> %.2f GiB free)",
+                              (double)moved / (double)(1ull << 30), (long long)(hi - pos_lo),
+                              (double)free0 / (double)(1ull << 30), (double)free1 / (double)(1ull << 30));
+        }
+    }
     // S2 retire (R2/R3): the keep-warm window is the granule cell around the session's live high-water (live_top_) —
     // R3's "most recent cells", where a continuation reads and writes first. Everything else on the card retires:
     // the cold head below the window AND the dead slab above it (boot base, ensure margin). Once a retired boundary
@@ -769,6 +801,7 @@ public:
         if (heat_tally_) settle_window(r.pos);
         if (!restart_positions(r.pos + std::max(r.n_tokens, r.total_tokens), r.pos)) return wedged();
         if (std::string e; !ensure_positions(r.pos + r.n_tokens, e)) return grow_failed(e);
+        rewarm_incoming(r.pos, r.pos + r.n_tokens);   // S2 R4: the prompt span comes home before the first token
         // a request's start: the copies follow the lookups so far (a staged read takes the loan's memory back first)
         if (heat_tally_ && !staged) rebalance_copies(r.pos + r.n_tokens, true);
         if (m_.wedged()) return wedged();
@@ -830,6 +863,7 @@ public:
         if (pos + n_rows > m_.context()) return {model::Status::Refused, "inkling2: the picture runs past the context"};
         if (heat_tally_) settle_window(pos);
         if (std::string e; !ensure_positions(pos + n_rows, e)) return grow_failed(e);
+        rewarm_incoming(pos, pos + n_rows);   // S2 R4: the picture's span comes home too
         hist_.resize((size_t) pos);
         stale_ = true;
         if (sh_->prompt && n_rows > kChunkRead) {
@@ -1019,6 +1053,7 @@ public:
     // their card's pool (in steps of an allocation granule of the visits' caches), and when the card has no room the RAM
     // experts' card copies go back to RAM first, the lowest ranked first. False when the pool is short (nothing changes
     // then), or when even without any copy the card has no room.
+    static constexpr int64_t kElasticKvStep = 8192;   // S2: how far past a wake's incoming high-water the warm span reaches
     static constexpr uint64_t kElasticKeep = 512ull << 20;   // free bytes a grow leaves (the driver, the graphs)
     // The copies' placement changes at positions the token stream fixes (window_limit): a rebalance every kRebalanceRows
     // positions of a turn, the prompt loan kLoanLagRows positions after the turn's first window (its uploads overlap the
