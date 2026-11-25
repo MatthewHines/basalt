@@ -1277,6 +1277,10 @@ public:
     // caches back (resume_trims): the caches give back the cells past what the prompt needs (never below the base), and the
     // RAM experts come back to the card while it has room. Any other resume leaves both as they are.
     bool restart_positions(int64_t positions, int64_t at) {
+        // S2.2 (round 3): a restart is a NEW conversation — the old one's live tail is no one's future. The high-water
+        // resets here, BEFORE the resident branch returns: a stale mark would anchor the keep-warm window over dead
+        // cells in the resident config too, which is the default warm shape. The next ensure_positions raises it again.
+        live_top_ = 0;
         if (m_.kv_resident() > 0) {   // streaming: the resident slice and the host tail are mapped by design and stay put
                                       // (trimming below the base would unmap live cache, and ensure cannot re-map past the host boundary)
             if (m_.promoted() < m_.spill().spilled && !m_.lent()) {
@@ -1285,10 +1289,6 @@ public:
             }
             return !m_.wedged();
         }
-        // S2.2: a restart is a NEW conversation — the old one's live tail is no one's future. The high-water
-        // resets and the next ensure_positions raises it again; a stale mark would anchor the keep-warm window
-        // over dead cells (review F2/S2-1).
-        live_top_ = 0;
         const int64_t keep = kept_positions(positions, kv_step(), kv_step(), m_.context());
         if (at > 0 && !resume_trims(keep, backed_)) return true;
         if (!feed_heat()) return false;
