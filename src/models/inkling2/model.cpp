@@ -125,24 +125,22 @@ uint64_t shared_bytes(const Geometry& g, bool drafter, bool head, int sessions) 
            (head ? kernels::sampler_wide_bytes((int) g.n_vocab) : 0);
 }
 
-uint64_t session_device_bytes(const Geometry& g, int64_t context, bool fp8, int64_t resident) {
-    if (resident <= 0 || resident >= context) return session_bytes(g, context, fp8);
+uint64_t session_device_bytes(const Geometry& g, int64_t context, bool fp8, bool int8, int64_t resident) {
+    if (resident <= 0 || resident >= context) return session_bytes(g, context, fp8, int8, 0, 0);
     int global = 0;
     for (const Visit& v : g.visits)
         if (!g.swa[(size_t) v.layer]) global += 1;
-    const uint64_t elem = fp8 ? 1 : 2;
-    const uint64_t per_pos = 2ull * kKvHeads * kHeadDim * elem;
+    const uint64_t per_pos = 2ull * kKvHeads * kv_cache_row_bytes(fp8, int8);   // upstream's own per-layer accounting
     // the cells past the resident bound home in RAM: the plan charges the card only its share
-    return session_bytes(g, context, fp8) - (uint64_t) global * per_pos * (uint64_t) (context - resident);
+    return session_bytes(g, context, fp8, int8, 0, 0) - (uint64_t) global * per_pos * (uint64_t) (context - resident);
 }
 
-uint64_t session_host_bytes(const Geometry& g, int64_t context, bool fp8, int64_t resident) {
+uint64_t session_host_bytes(const Geometry& g, int64_t context, bool fp8, bool int8, int64_t resident) {
     if (resident <= 0 || resident >= context) return 0;
     int global = 0;
     for (const Visit& v : g.visits)
         if (!g.swa[(size_t) v.layer]) global += 1;
-    const uint64_t elem = fp8 ? 1 : 2;
-    const uint64_t per_pos = 2ull * kKvHeads * kHeadDim * elem;
+    const uint64_t per_pos = 2ull * kKvHeads * kv_cache_row_bytes(fp8, int8);
     return (uint64_t) global * per_pos * (uint64_t) (context - resident);
 }
 
@@ -611,6 +609,52 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         if (kv_res_ > 0)
             basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
                               (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, kv_res_) / (double) kGiB);
+        if (req.expert_cache <= 0 && kv_res_ == 0) {
+            size_t free_b = 0, total_b = 0;
+            cudaMemGetInfo(&free_b, &total_b);
+            std::vector<uint64_t> stride;
+            for (const LayerWeights& w : layers_) stride.push_back(w.expert_stride);
+            uint64_t full_e = 0;
+            uint64_t extra = 0;   // the per-layer overheads beyond the table: the prompt-path pad (`past`)
+                                // and the device blob_table (n_expert entries, 8 bytes each)
+            for (size_t li = 0; li < layers_.size(); ++li) {
+                const ExpertLayer& el = pack_.experts[li];
+                extra += std::max(prefill::mmq::read_past_bytes(el.gu_type, g.n_embd),
+                                   prefill::mmq::read_past_bytes(el.d_type, g.n_ff_exp)) +
+                        (uint64_t) g.n_expert * 8;
+            }
+            for (size_t li = 0; li < layers_.size(); ++li) full_e += stride[li] * (uint64_t) g.n_expert;
+            full_e += extra;
+            if (full_e + spare >= free_b)
+                return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session even with no KV: --max-context " + std::to_string(want) + " does not fit, free " + std::to_string(free_b >> 20) + " MiB");
+            const uint64_t shared0 = shared_bytes(g, dspark_ != nullptr, true);   // the scratch every slot shares, charged once
+            const uint64_t want_full = full_e + (session_device_bytes(g, want, fp8_, int8_, 0) +
+                                                 (dspark_ ? dspark_session_bytes(pack_, want) : 0)) * n_sess + shared0 + spare;
+            // the same margin the spill plan keeps: the driver's rounding on the per-layer allocations lands after the plan.
+            // Without it the check below rejects a plan this block made — an exact fit is a coin flip, not a fit.
+            const uint64_t plan_margin = 128 * kMiB;
+            if (want_full + plan_margin > free_b) {
+                int global = 0;
+                for (const Visit& v : g.visits)
+                    if (!g.swa[(size_t) v.layer]) global += 1;
+                const uint64_t elem = fp8_ ? 1 : 2;
+                const uint64_t per_pos = (uint64_t) global * 2ull * kKvHeads * kHeadDim * elem;
+                const uint64_t budget = free_b - spare - shared0 - full_e - plan_margin;
+                const uint64_t base_cost = (session_device_bytes(g, 0, fp8_, int8_, 0) +
+                                            (dspark_ ? dspark_session_bytes(pack_, want) : 0)) * n_sess;
+                if (budget <= base_cost)
+                    return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session's rings and scratch; free " + std::to_string(budget >> 20) + " MiB");
+                const int64_t fit = (int64_t) ((budget - base_cost) / per_pos);
+                if (fit < 1024)
+                    return fail("inkling2: all experts leave ~" + std::to_string(fit) + " cells of KV a session (need 1,024 minimum); free " + std::to_string(free_b >> 20) + " MiB, the tables take " + std::to_string((full_e + spare) >> 20) + " MiB");
+                kv_res_ = fit < want ? fit : 0;
+                if (kv_res_ > 0) {
+                    elastic_ = true;
+                    basalt::log::info("basalt inkling2", "all experts resident: card holds %lld of %lld cells of --max-context %lld per slot; the tail streams to RAM",
+                                      (long long) kv_res_, (long long) want, (long long) want);
+                }
+            }
+        }
         if (model::Result r = size_pool(0, free_b); !r.ok()) return r;
         ctx_ = want;
         }
