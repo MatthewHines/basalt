@@ -25,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable a
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, kv_rails_words, model_line, model_settings, more_samplers_on,
-                          sampling_defaults_from_config, sampling_items, shared_line, slot_share, slots_text,
-                          start_items, with_spec)
+                          rails_clock_spoken, sampling_defaults_from_config, sampling_items, shared_line, slot_share,
+                          slots_text, start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
@@ -257,6 +257,12 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
     if not a.mock_engine:
         vision = None
         env = child_env(cfg)
+        rwords, rails_skipped = kv_rails_words(known, engine_args(cfg), (lambda flag: flag_refused(a.engine_bin, a.model, [flag]))
+                                                                     if a.model and a.engine_bin else None)
+        for flag in rails_skipped:   # the clock law fires before the probe, so name the reason that stopped it
+            why = ("the rail rides --kv-idle-demote-seconds > 0 and this argv speaks none"
+                   if not rails_clock_spoken(engine_args(cfg)) else "this model has no such flag")
+            cfg["start_lines"].append(tagged("engine", f"{flag[2:]} (the rails): {why}, skipped"))
         sampling_defaults = {**sampling_defaults_from_config(cfg), **a.sampling_launch}
         if a.lazy and not multi:
             drop_sidecar_vision(cfg)
@@ -277,7 +283,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
         if a.grammar and not has_grammar:
             print(tagged("warning", "grammar is on but this engine has no --grammar; requests go without one"), flush=True)
         gwords = grammar_words(known)
-        rwords = kv_rails_words(known, engine_args(cfg))   # the rails' default-on posture (S3-M4)
+        # the rails ride together with gwords: the default-on posture (S3-M4), filtered per model above
         if not more_samplers and more_samplers_on(sampling_defaults):
             fail("--more-samplers is off: a default that sets " + ", ".join(more_samplers_on(sampling_defaults))
                  + " needs --more-samplers on")
