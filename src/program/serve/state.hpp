@@ -371,6 +371,7 @@ public:
     void retire_idle_lanes();                        // every lane whose quiet period passed hands its cache to host backing
     void kv_note_activity(const std::string& line);  // an arriving generation line wakes the lane it names (R5 edge)
     void kv_negotiate_arrival(int slot, uint64_t max_new, const std::string& rest);   // S3-M2: idle lanes fund the waking lane's declared growth (arrival, before the valve)
+    uint64_t kv_need_span(size_t donor);             // KV-R1: the biggest host-side span among OTHER live-continuation lanes (bytes; 0 = today's band)
     void kv_stamp_idle(size_t lane);
     /// S3-M3: a PFREE closes a conversation - release its host cache and donate the lane's
     /// device side at once (a closed conversation cannot re-wake; no warm window is kept).

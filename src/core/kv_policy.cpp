@@ -3,9 +3,6 @@
 #include <vector>
 
 namespace basalt::core {
-namespace {
-constexpr uint64_t kFlapWindowS = 300;  // R5's "any 5-minute window"
-}
 
 KvAction kv_policy_decide(uint64_t now_s, bool busy, uint64_t idle_since_s,
                           const KvPolicyConf& conf, KvSlotPolicy& st) {
@@ -20,7 +17,8 @@ KvAction kv_policy_decide(uint64_t now_s, bool busy, uint64_t idle_since_s,
 
 void kv_policy_note_wake(uint64_t now_s, const KvPolicyConf& conf, KvSlotPolicy& st) {
     st.retired = false;
-    if (st.last_wake_s != 0 && now_s >= st.last_wake_s && now_s - st.last_wake_s <= kFlapWindowS)
+    st.donated = false;   // KV-R1: the wake owns the next cycle's donation budget
+    if (st.last_wake_s != 0 && now_s >= st.last_wake_s && now_s - st.last_wake_s <= kKvFlapWindowS)
         ++st.wakes_in_window;
     else
         st.wakes_in_window = 1;
@@ -34,6 +32,10 @@ void kv_policy_note_retired(uint64_t, KvSlotPolicy& st) {
     st.retired = true;
 }
 
+void kv_policy_note_donated(KvSlotPolicy& st) {
+    st.donated = true;
+}
+
 KvKeep kv_keep_target(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t live_bytes,
                       const KvPolicyConf& conf) {
     if (!conf.keep_warm_adaptive) return KvKeep::Window;   // off is exactly R3's constant
@@ -41,6 +43,18 @@ KvKeep kv_keep_target(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t live
     if (free_bytes < low) return KvKeep::Nothing;
     if (free_bytes >= low + live_bytes) return KvKeep::LiveOnly;   // live 0 + room: keep nothing, dead slab goes
     return KvKeep::Window;
+}
+
+KvKeep kv_donate_band(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t donor_live_bytes,
+                      uint64_t need_span_bytes, const KvPolicyConf& conf) {
+    const KvKeep today = kv_keep_target(free_bytes, reserve_bytes, donor_live_bytes, conf);
+    if (!conf.retire_donate || need_span_bytes == 0) return today;   // off / no live need: today, verbatim
+    const uint64_t low = reserve_bytes + (conf.adaptive_low_mib << 20);
+    // The pending wake pre-prices the band: a host span that cannot fit above the floor is a
+    // debt the card already owes. Checked against free ALONE (not free+the donor's own keep) -
+    // the donor's window is part of the answer, never part of the funding.
+    if (need_span_bytes + low > free_bytes) return KvKeep::Nothing;
+    return today;
 }
 
 // The device bytes a keep target leaves on the card: Nothing keeps nothing (the empty window at
