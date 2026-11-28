@@ -13,11 +13,17 @@ struct KvPolicyConf {
     uint64_t keep_warm_cells = 8192;   // newest cells that stay device-backed through a retire (R3)
     bool keep_warm_adaptive = false;   // S3-M1: band the keep target on measured pressure (off: R3's constant)
     uint64_t adaptive_low_mib = 1024;  // S3-M1: LOW = reserve + this; below LOW a retire keeps nothing
+    bool retire_donate = false;        // KV-R1: a live sibling's unfunded host span pre-prices this retire (off = today)
 };
+
+// The flap window (R5): "recently active" for the wake penalty AND for KV-R1's need predicate -
+// one constant, spelled once (exported from its former file home at kv_policy.cpp).
+inline constexpr uint64_t kKvFlapWindowS = 300;
 
 // Per-lane bookkeeping. The owner maintains it; only the functions below read/write it.
 struct KvSlotPolicy {
     bool retired = false;          // the lane's slice currently sits host-backed past keep-warm
+    bool donated = false;          // KV-R1: this cycle's donation was spent (a lane donates at most once per wake cycle)
     uint64_t last_wake_s = 0;      // last wake-from-retire (0: never)
     unsigned wakes_in_window = 0;  // wake-from-retire count inside the 5-minute flap window (R5)
     uint64_t next_eligible_s = 0;  // hysteresis floor; decides before this instant return None
@@ -34,12 +40,17 @@ KvAction kv_policy_decide(uint64_t now_s, bool busy, uint64_t idle_since_s,
 
 // A run began on a RETIRED lane (call only on wake-from-retire): clears the state,
 // restarts the quiet period from the wake (R5), and a second wake within 5 minutes
-// costs one extra idle period of eligibility (count, not vibes).
+// costs one extra idle period of eligibility (count, not vibes). The KV-R1 donation
+// budget resets here too: the wake owns the next cycle.
 void kv_policy_note_wake(uint64_t now_s, const KvPolicyConf& conf, KvSlotPolicy& st);
 
 // A retire completed (brackets landed; stuck entries belong to the array and its repair
 // sweeps, not to the policy).
 void kv_policy_note_retired(uint64_t now_s, KvSlotPolicy& st);
+
+// A KV-R1 donation LANDED (the retire freed bytes): the lane's once-per-cycle eligibility is
+// spent until the next wake. Callers set it only on freed > 0 (the ledger's own doctrine).
+void kv_policy_note_donated(KvSlotPolicy& st);
 
 // ---- S3-M1: the adaptive keep target (pure; the caller measures free bytes) ----
 // The keep cost of an idle lane IS its live bytes, so the roomy band is priced PER LANE, never
@@ -53,6 +64,17 @@ void kv_policy_note_retired(uint64_t now_s, KvSlotPolicy& st);
 enum class KvKeep { Nothing, Window, LiveOnly };
 KvKeep kv_keep_target(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t live_bytes,
                       const KvPolicyConf& conf);
+
+// ---- KV-R1: need-aware donation band (pure) ----
+// The band for a RETIRE/CLOSE instant. The pressure band ALSO when a live sibling's HOST-SIDE span
+// (live minus backed) cannot fit above the LOW floor within the measured free - the next wake's true
+// demand pre-prices this retire, so the payment lands on the quiet side instead of inside the wake's
+// turn. The NON-FIRING answer is exactly kv_keep_target's: a room-band donor whose sibling's need
+// fits keeps today's band verbatim, and off (conf.retire_donate false) IS kv_keep_target. Callers
+// fail closed BEFORE calling (an unmeasurable card answers today's band, never this one) and never
+// ask a donor to price its own need (need_span comes from OTHER lanes; 0 = today).
+KvKeep kv_donate_band(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t donor_live_bytes,
+                      uint64_t need_span_bytes, const KvPolicyConf& conf);
 
 // ---- S3-M2: admission negotiation (pure) ----
 // A waking lane declared its size and the card cannot fund its growth above the LOW floor: IDLE
