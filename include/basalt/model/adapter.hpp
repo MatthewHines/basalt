@@ -187,8 +187,13 @@ public:
     virtual bool kv_card_free(uint64_t& free_bytes) { (void) free_bytes; return false; }
     /// S3-M2: KV bytes per cell across the lane's full-visit caches (0: not reportable — negotiation skips).
     virtual uint64_t kv_cell_bytes() const { return 0; }
-    /// S3-M2: device-backed bytes of the lane's elastic caches (0: nothing held — nothing to hand over).
+    /// S3-M2: bytes the lane's elastic caches still hold backed, device and host together (the I1
+    /// extent cover - 0: nothing held — nothing to hand over).
     virtual uint64_t kv_backed_bytes() const { return 0; }
+    /// KV-R1: bytes the lane's elastic caches hold HOST-backed below `below_bytes` - a wake's rewarm
+    /// demand (the host runs; the device holes are not charged). 0: not reportable - a model without
+    /// the elastic caches answers zero, and the rails that read it stay honest (off, like the rail law).
+    virtual uint64_t kv_host_bytes(uint64_t below_bytes) const { return 0; }
     /// The windows reqs[0..n) of the distinct sessions[0..n) (sessions of one model, this one among them) as one batch, the
     /// model's weights read once: each session ends as after its own decode_window(reqs[i]). The windows' rows total at most
     /// batch_rows().
