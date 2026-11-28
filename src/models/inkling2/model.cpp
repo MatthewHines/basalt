@@ -445,6 +445,8 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         if (req.kv_adaptive_low_mib < 0) return fail("--kv-adaptive-low-mib must be >= 0");
         if (req.kv_keep_warm_adaptive && req.kv_idle_demote_seconds <= 0)
             return fail("--kv-keep-warm-adaptive needs --kv-idle-demote-seconds > 0 (the rail rides the retire tick)");
+        if (req.kv_retire_donate && (!req.kv_keep_warm_adaptive || req.kv_idle_demote_seconds <= 0))
+            return fail("--kv-retire-donate needs --kv-keep-warm-adaptive and --kv-idle-demote-seconds > 0 (the donation rides the band and the retire clock)");
         if (kv_res_ >= want) kv_res_ = 0;   // every cell stays on the card anyway: off
         if (kv_res_ > 0 && cut_ > 0) return fail("inkling2: --kv-resident is one card; the layer split keeps every cache on its card");
         if (kv_res_ > 0 && !core::vmm::supported()) return fail("inkling2: --kv-resident needs virtual memory management");

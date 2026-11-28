@@ -238,7 +238,8 @@ uint64_t kv_secs(Clock::time_point t) {
 }
 basalt::core::KvPolicyConf kv_conf(const basalt::program::CommonOptions& o) {
     return {(uint64_t) o.kv_idle_demote_seconds, (uint64_t) o.kv_keep_warm_cells,
-            o.kv_keep_warm_adaptive, (uint64_t) std::max<int64_t>(o.kv_adaptive_low_mib, 0)};
+            o.kv_keep_warm_adaptive, (uint64_t) std::max<int64_t>(o.kv_adaptive_low_mib, 0),
+            o.kv_retire_donate};
 }
 }  // namespace
 
@@ -265,14 +266,25 @@ void Runtime::retire_idle_lanes() {
         int64_t keep = o.kv_keep_warm_cells;
         const char* band = "window";
         uint64_t free_at_decide = 0;
+        bool donate_fire = false;   // KV-R1: this tick is a donation (a live sibling's unfunded host span priced it)
         if (conf.keep_warm_adaptive) {
             uint64_t free_bytes = 0;
             if (sess.kv_card_free(free_bytes)) {
                 free_at_decide = free_bytes;
-                const auto target = basalt::core::kv_keep_target(
-                    free_bytes, (uint64_t) std::max<int64_t>(o.vram_reserve_mib, 0) << 20,
-                    sess.kv_live_bytes(), conf);
-                if (target == basalt::core::KvKeep::Nothing) { keep = 0; band = "pressure"; }
+                const uint64_t reserve = (uint64_t) std::max<int64_t>(o.vram_reserve_mib, 0) << 20;
+                auto target = basalt::core::kv_keep_target(
+                    free_bytes, reserve, sess.kv_live_bytes(), conf);
+                // KV-R1: the tick's band is ALSO priced against a live sibling's host span - the quiet
+                // gate is the right moment to pay the next wake's rewarm. A donor whose once-per-cycle
+                // donation is spent keeps its window (the donated bit; note_wake resets the budget).
+                if (conf.retire_donate && target != basalt::core::KvKeep::Nothing &&
+                    !kv_pol[i].donated &&
+                    basalt::core::kv_donate_band(free_bytes, reserve, sess.kv_live_bytes(),
+                                                 kv_need_span(i), conf) == basalt::core::KvKeep::Nothing) {
+                    target = basalt::core::KvKeep::Nothing;
+                    donate_fire = true;
+                }
+                if (target == basalt::core::KvKeep::Nothing) { keep = 0; band = donate_fire ? "donate" : "pressure"; }
                 else if (target == basalt::core::KvKeep::LiveOnly) { keep = -1; band = "room"; }
             }
         }
@@ -281,6 +293,7 @@ void Runtime::retire_idle_lanes() {
             continue;
         }
         basalt::core::kv_policy_note_retired(now_s, kv_pol[i]);
+        if (donate_fire && freed > 0) basalt::core::kv_policy_note_donated(kv_pol[i]);   // KV-R1: spent for this cycle (after the retired note - ordering law)
         // The decision line logs even at freed 0: a room band that skipped a retire and a window band that
         // found nothing past its keep are facts worth seeing once per idle cycle (the retired mark gates it).
         basalt::log::info("basalt serve", "kv retire: lane %zu settled band %s (%lld warm cells kept, %.2f GiB moved, "
@@ -314,6 +327,31 @@ void Runtime::kv_stamp_idle(size_t lane) {
     kv_idle_at[lane] = Clock::now();
 }
 
+// KV-R1: the need a retiring lane is priced against - the biggest HOST-SIDE span (live minus
+// backed) among the OTHER lanes that are LIVE CONTINUATIONS: decoding now, or quiet for less than
+// the flap window (an alternating conversation wakes in seconds; the flap window is the engine's
+// own "recently active" constant). A lane between arrival and prompt-load may still report the OLD
+// conversation's live_top_ (restart runs downstream) - a phantom span worst-case, bounded by the
+// donor's once-per-cycle bit. Mid-copy lanes (stamped within 0.05 s, negotiation's fresh-idle law)
+// contribute nothing: their copy owns the truth, not this scan. 0 answers today's band everywhere.
+uint64_t Runtime::kv_need_span(size_t donor) {
+    if (!o.kv_retire_donate || o.kv_idle_demote_seconds <= 0) return 0;
+    const size_t n = (size_t) std::max(o.batch, 1);
+    const uint64_t now_s = kv_secs(Clock::now());
+    uint64_t need = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (i == donor || i >= kv_idle_at.size()) continue;
+        const bool recently = now_s < kv_secs(kv_idle_at[i]) + (double) basalt::core::kKvFlapWindowS;
+        const bool decoding = batch_on() && i < bs.size() && bs[i].active;
+        if (!decoding && !recently) continue;                 // a dead conversation needs nothing
+        if (now_s < kv_secs(kv_idle_at[i]) + 0.05) continue;  // mid-copy pays nothing (negotiation's law)
+        auto& s = slot_session((int) i);
+        const uint64_t live_b = s.kv_live_bytes(), backed_b = s.kv_backed_bytes();
+        if (live_b > backed_b) need = std::max(need, live_b - backed_b);
+    }
+    return need;
+}
+
 // S3-M3 close-donation. serve's real close edge is the turn's finally line: the engine wrapper PFREEs the
 // request's held prompt when the turn ends (process.py). It is NOT a farewell - a multi-turn conversation
 // looks exactly like this between its turns - so a close must NOT shred the keep window; the idle_demote
@@ -340,27 +378,49 @@ void Runtime::prompt_closed(uint64_t handle) {
     const basalt::core::KvPolicyConf conf = kv_conf(o);
     uint64_t free_bytes = 0;
     if (!conf.keep_warm_adaptive || !s.kv_card_free(free_bytes)) return;   // unmeasured rail: the tick governs
-    const auto target = basalt::core::kv_keep_target(
-        free_bytes, (uint64_t) std::max<int64_t>(o.vram_reserve_mib, 0) << 20, s.kv_live_bytes(), conf);
+    const uint64_t reserve = (uint64_t) std::max<int64_t>(o.vram_reserve_mib, 0) << 20;
+    auto target = basalt::core::kv_keep_target(free_bytes, reserve, s.kv_live_bytes(), conf);
+    // KV-R1: a close also donates when a LIVE sibling's host span cannot fit above the floor - the
+    // bytes leave on this quiet edge instead of being forced out of this lane mid-sibling-wake.
+    // Donors whose once-per-cycle donation is spent keep the window (the close-is-not-a-farewell law
+    // stands for them); M3's own pressure path below is untouched when the band already says Nothing.
+    bool donation = false;
+    uint64_t need_bytes = 0;
+    if (target != basalt::core::KvKeep::Nothing && conf.retire_donate &&
+        lane < kv_pol.size() && !kv_pol[lane].donated) {
+        need_bytes = kv_need_span(lane);
+        if (basalt::core::kv_donate_band(free_bytes, reserve, s.kv_live_bytes(), need_bytes, conf)
+                == basalt::core::KvKeep::Nothing) { target = basalt::core::KvKeep::Nothing; donation = true; }
+    }
     if (target != basalt::core::KvKeep::Nothing) return;   // window or room: the keep law holds, by design
     uint64_t freed = 0;
     std::string err;
     if (!s.kv_retire(0, freed, err)) {
-        basalt::log::info("basalt serve", "kv donate: lane %zu closed under pressure; the next tick retries (%s)",
-                          lane, err.c_str());
+        basalt::log::info("basalt serve", "kv donate: lane %zu %s; the next tick retries (%s)", lane,
+                          donation ? "retired for a pending wake" : "closed under pressure", err.c_str());
         return;
     }
     if (lane < kv_pol.size()) basalt::core::kv_policy_note_retired(kv_secs(Clock::now()), kv_pol[lane]);
+    if (donation && freed > 0) basalt::core::kv_policy_note_donated(kv_pol[lane]);   // KV-R1: spent for this cycle (after the retired note)
     // the band fact prints even when nothing moved: a pressured close is a settled state either way (M4)
-    kv_facts(lane, "pressure", 0, freed);
+    kv_facts(lane, donation ? "donate" : "pressure", 0, freed);
     if (freed == 0) return;   // the ledger's own doctrine: a pressured close that moves nothing says nothing
                               // (the resident shape's truth is exactly this line's silence; proof windows saw it speak once)
     uint64_t free_now = 0;
     s.kv_card_free(free_now);
-    basalt::log::info("basalt serve",
-                      "kv donate: lane %zu closed under pressure (%zu cells, %.2f GiB yielded, %.2f GiB free now)",
-                      lane, cells, (double) freed / (double) (1ull << 30),
-                      (double) free_now / (double) (1ull << 30));
+    if (donation)
+        basalt::log::info("basalt serve",
+                          "kv donate: lane %zu retired for a pending wake (need %.2f GiB vs %.2f GiB free; "
+                          "%.2f GiB yielded, %.2f GiB free now)",
+                          lane, (double) need_bytes / (double) (1ull << 30),
+                          (double) free_bytes / (double) (1ull << 30),
+                          (double) freed / (double) (1ull << 30),
+                          (double) free_now / (double) (1ull << 30));
+    else
+        basalt::log::info("basalt serve",
+                          "kv donate: lane %zu closed under pressure (%zu cells, %.2f GiB yielded, %.2f GiB free now)",
+                          lane, cells, (double) freed / (double) (1ull << 30),
+                          (double) free_now / (double) (1ull << 30));
 }
 
 // ---- S3-M2: admission negotiation. A waking slot declares its size (BGEN/SGEN lines carry max_new and the
@@ -434,7 +494,19 @@ void Runtime::kv_negotiate_arrival(int slot, uint64_t max_new, const std::string
         }
     }
     const long need_cells = std::max((long) prompt_len - (long) reuse, 0L) + (long) max_new + 64;
-    const uint64_t demand_bytes = (uint64_t) std::max(need_cells, 0L) * cb;
+    uint64_t demand_bytes = (uint64_t) std::max(need_cells, 0L) * cb;
+    // KV-R1 (D1): on a VERIFIED continuation (reuse > 0 - PMATCH's own law: only a continuation shares
+    // an exact head) the reused head lives in the waking lane's HOST span and costs a rewarm, not
+    // nothing: demand carries that span too, so the payer plan is sized to the turn's real device
+    // need instead of the cold-head arithmetic alone. reuse == 0 contributes 0 for BOTH shapes:
+    // fresh (host span 0) and restart (live_top_ still names the OLD conversation at this instant -
+    // restart_positions runs downstream - and those bytes are never re-read). The rewarm's slab
+    // above live (<= one grow step) stays unfunded here: R3's ground, stated at KV-R1-DESIGN 2.
+    if (o.kv_retire_donate && reuse > 0) {
+        auto& ws = slot_session(slot);
+        const uint64_t live_b = ws.kv_live_bytes(), backed_b = ws.kv_backed_bytes();
+        if (live_b > backed_b) demand_bytes += live_b - backed_b;
+    }
     uint64_t free_bytes = 0;
     if (!slot_session(slot).kv_card_free(free_bytes)) return;   // unmeasurable: the valve decides, as today
     const basalt::core::KvPolicyConf conf = kv_conf(o);

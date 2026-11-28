@@ -125,6 +125,57 @@ int main() {
               "M2: a room-band payer keeps the live span, the dead slab pays");
     }
 
+    // KV-R1: the need-aware donation band (pure; the serve runtime measures the spans).
+    {
+        KvPolicyConf a{}; a.idle_seconds = 30; a.keep_warm_adaptive = true; a.adaptive_low_mib = 1024;
+        KvPolicyConf d{}; d.idle_seconds = 30; d.keep_warm_adaptive = true; d.adaptive_low_mib = 1024; d.retire_donate = true;
+        using basalt::core::KvKeep;
+        using basalt::core::kv_donate_band;
+        const uint64_t MiB = 1ull << 20, GiB = 1024ull * MiB;
+        const uint64_t reserve = 2 * GiB, live = 600 * MiB;   // LOW = 3 GiB; a 600 MiB live donor
+        // Off: today's table verbatim at every reading (byte-identical law).
+        check(kv_donate_band(reserve, reserve, live, 900 * MiB, a) == kv_keep_target(reserve, reserve, live, a)
+                  && kv_donate_band(reserve, reserve, live, 900 * MiB, a) == KvKeep::Nothing,
+              "R1: off answers today's band whatever the need says");
+        check(kv_donate_band(5 * GiB, reserve, live, 900 * MiB, a) == KvKeep::LiveOnly,
+              "R1: off keeps room even for an unfunded need");
+        // A live need that cannot fit above the floor pre-prices the retire (Window band donates).
+        check(kv_keep_target(3 * GiB, reserve, live, d) == KvKeep::Window && kv_donate_band(3 * GiB, reserve, live, MiB, d) == KvKeep::Nothing,
+              "R1: need unfits at LOW+1MiB-free - the window band donates (pressure)");
+        // The room-band donor whose sibling's need FITS keeps its band (A3).
+        check(kv_donate_band(10 * GiB, reserve, live, GiB, d) == KvKeep::LiveOnly,
+              "R1: a funded need leaves the room answer verbatim (donor keeps live span)");
+        // The boundary: fits means need + LOW <= free, exactly is fits (does not fire).
+        // (LOW = reserve 2048 + 1024 = 3072 MiB, so at free 3600 the funded boundary is need 528.)
+        check(kv_donate_band(3600 * MiB, reserve, live, 528 * MiB, d) == KvKeep::Window,
+              "R1: need+LOW exactly equal to free is FUNDED (boundary, today's window stands)");
+        check(kv_donate_band(3600 * MiB, reserve, live, 528 * MiB + 1, d) == KvKeep::Nothing,
+              "R1: one byte past the boundary donates");
+        // A dead conversation (no live continuation) answers 0 need = today, at any free reading.
+        check(kv_donate_band(5 * GiB, reserve, live, 0, d) == KvKeep::LiveOnly
+                  && kv_donate_band(3 * GiB, reserve, live, 0, d) == KvKeep::Window,
+              "R1: need 0 (no live sibling) is today's band everywhere");
+        // pressure today: M3 already donates; the helper answers it unchanged (reason stays pressure).
+        check(kv_donate_band(reserve, reserve, live, 900 * MiB, d) == KvKeep::Nothing,
+              "R1: today-pressure stays pressure (the donate reason belongs to M3's line)");
+    }
+
+    // KV-R1: the donated bit - set on donation, cleared on wake, invisible to decide.
+    {
+        KvSlotPolicy st;
+        check(!st.donated, "R1: a fresh lane has its donation budget");
+        kv_policy_note_donated(st);
+        check(st.donated, "R1: donation spends the cycle");
+        check(!is_retire(kv_policy_decide(100000, false, 0, c30, st)),
+              "R1: the bit never gates the retire itself (decide ignores it)");
+        check(is_retire(kv_policy_decide(100000, false, 99000, c30, st)),
+              "R1: a donated, quiet, never-retired lane is still RETIRE-eligible (the bit is not a decide input)");
+        kv_policy_note_retired(200, st);
+        check(st.donated, "R1: a later retire in the same cycle does not refund the bit");
+        kv_policy_note_wake(300, c30, st);
+        check(!st.donated && !st.retired, "R1: the wake owns the next cycle (both bits reset)");
+    }
+
     if (fails == 0) { std::printf("kv_policy_test: PASS\n"); return 0; }
     std::printf("kv_policy_test: FAIL (%d)\n", fails);
     return 1;

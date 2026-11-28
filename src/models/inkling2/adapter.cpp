@@ -90,6 +90,14 @@ public:
             o.kv_admit_negotiate = false;
             return true;
         }
+        if (a == "--kv-retire-donate") {   // KV-R1: a live sibling's unfunded host span pre-prices a retire (switch)
+            o.kv_retire_donate = true;
+            return true;
+        }
+        if (a == "--no-kv-retire-donate") {   // the explicit off (the flag ships off; the word stays honest)
+            o.kv_retire_donate = false;
+            return true;
+        }
         return dspark_parse_flag(a, args, o);   // DSPARK HOOK
     }
 

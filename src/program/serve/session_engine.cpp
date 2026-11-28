@@ -122,9 +122,10 @@ public:
         // The keep-warm rails' posture, once per boot (M4): the server republishes these under /v1/status, so an
         // outside reader learns whether the bands are armed without parsing a command line.
         if (o.kv_keep_warm_adaptive || o.kv_admit_negotiate)
-            std::printf("INFO kv_rails=1 kv_rails_adaptive=%d kv_rails_negotiate=%d kv_rails_low_mib=%lld\n",
+            std::printf("INFO kv_rails=1 kv_rails_adaptive=%d kv_rails_negotiate=%d kv_rails_low_mib=%lld%s\n",
                         o.kv_keep_warm_adaptive ? 1 : 0, o.kv_admit_negotiate ? 1 : 0,
-                        (long long) o.kv_adaptive_low_mib);
+                        (long long) o.kv_adaptive_low_mib,
+                        o.kv_retire_donate ? " kv_rails_donate=1" : "");   // KV-R1: only when ON - off is byte-identical
         kv_ceiling_note();
         std::printf("READY %lld stop\n", (long long) o.max_context);
         std::fflush(stdout);
