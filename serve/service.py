@@ -2072,7 +2072,8 @@ def kv_view(info: dict) -> dict | None:
     lane that has settled a band, in lane order (None while no lane has settled: fresh boot or dense traffic —
     a band changes only at a settle point, so what is here is settled truth). A room band reports kept -1:
     the live-span law, whose cell count is the lane's own live size."""
-    rails = {k[len("kv_rails_"):]: info[k] for k in ("kv_rails_adaptive", "kv_rails_negotiate", "kv_rails_low_mib")
+    rails = {k[len("kv_rails_"):]: info[k] for k in ("kv_rails_adaptive", "kv_rails_negotiate", "kv_rails_low_mib",
+                                                     "kv_rails_donate")
              if k in info}
     lanes = []
     for i in range(len(info)):
