@@ -17,6 +17,7 @@
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/elastic_array.hpp"
 #include "basalt/core/elastic_kv.hpp"
+#include "basalt/core/kv_policy.hpp"
 #include "basalt/core/graph.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/logprobs.hpp"
@@ -547,6 +548,13 @@ protected:
     uint64_t kv_backed_bytes() const override {
         uint64_t b = 0;
         for (const auto& a : elastic_) b += a->backed();
+        return b;
+    }
+    // KV-R1: the wake's rewarm demand - this lane's host-backed span below live (the host runs are
+    // the door S2 R4 named; device holes are never charged).
+    uint64_t kv_host_bytes(uint64_t below_bytes) const override {
+        uint64_t b = 0;
+        for (const auto& a : elastic_) b += basalt::core::kv_host_span_below(a->host_runs(), below_bytes);
         return b;
     }
     // The S1 sync-hook contract for this session's elastic arrays: a move asks for a quiet stream first.

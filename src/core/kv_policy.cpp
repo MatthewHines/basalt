@@ -57,6 +57,22 @@ KvKeep kv_donate_band(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t dono
     return today;
 }
 
+// KV-R1 measure: sum the host-backed runs clamped below live. Runs arrive merged and ordered from
+// the array's own table; a run fully above live belongs to no wake (the dead slab is R3's ground),
+// a straddling run contributes its part below. Empty table answers 0 - an unstarted lane owes no
+// rewarm. (The device holes inside the host region are simply absent from these runs, so they are
+// never charged - a head that is PARTLY on device is the partial-backed case the design names.)
+uint64_t kv_host_span_below(const std::vector<std::pair<uint64_t, uint64_t>>& host_runs,
+                            uint64_t live_bytes) {
+    uint64_t sum = 0;
+    for (const auto& r : host_runs) {
+        if (r.first >= live_bytes) break;                       // ordered: nothing below live remains
+        const uint64_t end = r.second < live_bytes ? r.second : live_bytes;
+        sum += end - r.first;
+    }
+    return sum;
+}
+
 // The device bytes a keep target leaves on the card: Nothing keeps nothing (the empty window at
 // live: kv_retire(0) retires the head down to live and the slab above); Window keeps min(keep,
 // live) (the window ends at max(live, keep) and starts at live - keep); LiveOnly keeps live.

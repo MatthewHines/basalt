@@ -320,8 +320,9 @@ void Runtime::kv_stamp_idle(size_t lane) {
     kv_idle_at[lane] = Clock::now();
 }
 
-// KV-R1: the need a retiring lane is priced against - the biggest HOST-SIDE span (live minus
-// backed) among the OTHER lanes that are LIVE CONTINUATIONS: decoding now, or quiet for less than
+// KV-R1: the need a retiring lane is priced against - the biggest HOST-SIDE span (host-backed
+// runs below live, via the session's kv_host_bytes) among the OTHER lanes that are LIVE
+// CONTINUATIONS: decoding now, or quiet for less than
 // the flap window (an alternating conversation wakes in seconds; the flap window is the engine's
 // own "recently active" constant). A lane between arrival and prompt-load may still report the OLD
 // conversation's live_top_ (restart runs downstream) - a phantom span worst-case, bounded by the
@@ -339,8 +340,8 @@ uint64_t Runtime::kv_need_span(size_t donor) {
         if (!decoding && !recently) continue;                 // a dead conversation needs nothing
         if (now_s < kv_secs(kv_idle_at[i]) + 0.05) continue;  // mid-copy pays nothing (negotiation's law)
         auto& s = slot_session((int) i);
-        const uint64_t live_b = s.kv_live_bytes(), backed_b = s.kv_backed_bytes();
-        if (live_b > backed_b) need = std::max(need, live_b - backed_b);
+        const uint64_t span = s.kv_host_bytes(s.kv_live_bytes());
+        if (span > need) need = span;
     }
     return need;
 }
@@ -389,8 +390,10 @@ void Runtime::prompt_closed(uint64_t handle) {
     uint64_t freed = 0;
     std::string err;
     if (!s.kv_retire(0, freed, err)) {
+        // The refusal speaks in the future tense: nothing moved yet (a retired past-tense proof on a
+        // refused retire would be a wire lie - reviewB3(e)).
         basalt::log::info("basalt serve", "kv donate: lane %zu %s; the next tick retries (%s)", lane,
-                          donation ? "retired for a pending wake" : "closed under pressure", err.c_str());
+                          donation ? "will retire for a pending wake" : "closed under pressure", err.c_str());
         return;
     }
     if (lane < kv_pol.size()) basalt::core::kv_policy_note_retired(kv_secs(Clock::now()), kv_pol[lane]);
@@ -497,8 +500,7 @@ void Runtime::kv_negotiate_arrival(int slot, uint64_t max_new, const std::string
     // above live (<= one grow step) stays unfunded here: R3's ground, stated at KV-R1-DESIGN 2.
     if (o.kv_retire_donate && reuse > 0) {
         auto& ws = slot_session(slot);
-        const uint64_t live_b = ws.kv_live_bytes(), backed_b = ws.kv_backed_bytes();
-        if (live_b > backed_b) demand_bytes += live_b - backed_b;
+        demand_bytes += ws.kv_host_bytes(ws.kv_live_bytes());
     }
     uint64_t free_bytes = 0;
     if (!slot_session(slot).kv_card_free(free_bytes)) return;   // unmeasurable: the valve decides, as today

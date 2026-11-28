@@ -4,6 +4,7 @@
 // policy never touches CUDA — retiring/warming is the caller's, via ElasticArray's
 // rehome/rehomes_down under front_door. idle_seconds == 0 keeps today's behavior off.
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 namespace basalt::core {
@@ -67,14 +68,23 @@ KvKeep kv_keep_target(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t live
 
 // ---- KV-R1: need-aware donation band (pure) ----
 // The band for a RETIRE/CLOSE instant. The pressure band ALSO when a live sibling's HOST-SIDE span
-// (live minus backed) cannot fit above the LOW floor within the measured free - the next wake's true
-// demand pre-prices this retire, so the payment lands on the quiet side instead of inside the wake's
+// (host-backed bytes below live, kv_host_span_below) cannot fit above the LOW floor within the
+// measured free - the next wake's true demand pre-prices this retire, so the payment lands on the
+// quiet side instead of inside the wake's
 // turn. The NON-FIRING answer is exactly kv_keep_target's: a room-band donor whose sibling's need
 // fits keeps today's band verbatim, and off (conf.retire_donate false) IS kv_keep_target. Callers
 // fail closed BEFORE calling (an unmeasurable card answers today's band, never this one) and never
 // ask a donor to price its own need (need_span comes from OTHER lanes; 0 = today).
 KvKeep kv_donate_band(uint64_t free_bytes, uint64_t reserve_bytes, uint64_t donor_live_bytes,
                       uint64_t need_span_bytes, const KvPolicyConf& conf);
+
+// KV-R1 measure: a lane's HOST-SIDE span - the host-backed bytes below `live_bytes` that a wake's
+// rewarm re-reads (runs from ElasticArray::host_runs(), already merged and ordered; device holes
+// inside the host region are naturally not charged). This is NOT live minus backed: the extent
+// table covers [0, backed) whether the bytes sit on device or on host (the elastic_array layout
+// law I1), so that difference is <= 0 in every reachable state - the runs are the answer.
+uint64_t kv_host_span_below(const std::vector<std::pair<uint64_t, uint64_t>>& host_runs,
+                            uint64_t live_bytes);
 
 // ---- S3-M2: admission negotiation (pure) ----
 // A waking lane declared its size and the card cannot fund its growth above the LOW floor: IDLE

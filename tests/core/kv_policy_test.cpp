@@ -158,6 +158,27 @@ int main() {
         // pressure today: M3 already donates; the helper answers it unchanged (reason stays pressure).
         check(kv_donate_band(reserve, reserve, live, 900 * MiB, d) == KvKeep::Nothing,
               "R1: today-pressure stays pressure (the donate reason belongs to M3's line)");
+        // The discriminating complement (reviewB3(g)): a ROOM donor donates too when the need cannot
+        // fit - without this row, an always-Nothing implementation would pass the table.
+        check(kv_keep_target(4 * GiB, reserve, live, d) == KvKeep::LiveOnly
+                  && kv_donate_band(4 * GiB, reserve, live, 2 * GiB, d) == KvKeep::Nothing,
+              "R1: an unfunded need moves the room band to Nothing too (today's answer is LiveOnly)");
+    }
+    // KV-R1: the host-span measure. The runs are the answer; live minus backed is the trap the first
+    // ship fell into - the extent table covers [0, backed) whether bytes sit on device OR host
+    // (elastic_array layout law I1), so that difference never fires. A wake re-reads the host runs
+    // below live (S2 R4); a device hole inside the host region is not a debt.
+    {
+        using basalt::core::kv_host_span_below;
+        const uint64_t MiB = 1ull << 20, GiB = 1024ull * MiB;
+        check(kv_host_span_below({}, 5 * GiB) == 0, "R1 span: an empty table owes no rewarm (fresh lane)");
+        check(kv_host_span_below({{0, GiB}}, 2 * GiB) == GiB, "R1 span: a run fully below live counts whole");
+        check(kv_host_span_below({{0, 2 * GiB}}, GiB) == GiB, "R1 span: a straddling run clamps at live");
+        check(kv_host_span_below({{GiB, 2 * GiB}}, GiB) == 0, "R1 span: a run at-or-above live belongs to no wake");
+        check(kv_host_span_below({{0, GiB}, {2 * GiB, 3 * GiB}}, 4 * GiB) == 2 * GiB,
+              "R1 span: merged runs sum and the device hole between them is not charged");
+        check(kv_host_span_below({{0, 512 * MiB}, {GiB, 3 * GiB}}, 2 * GiB) == 1536 * MiB,
+              "R1 span: partial-backed head - device prefix stays free, straddle clamps (A8 arithmetic)");
     }
 
     // KV-R1: the donated bit - set on donation, cleared on wake, invisible to decide.
