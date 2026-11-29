@@ -270,7 +270,7 @@ bool ElasticArray::open(uint64_t bytes, std::string& err, uint32_t step_granules
     if (bytes == 0) bytes = 1;
     if (vmm::supported()) {
         gran_ = vmm::granularity();
-        step_ = gran_ * (step_granules > 0 ? step_granules : 1);
+        (void) step_granules;   // grow rounding is the caller's law (ensure() maps exactly what it is asked)
         if (gran_) {
             extents_limit_ = (bytes + gran_ - 1) / gran_ * gran_;
             reserved_ = extents_limit_ + 2 * gran_;   // W_d/W_h in the tail
@@ -308,6 +308,11 @@ uint64_t ElasticArray::growth(uint64_t bytes) const {
 
 bool ElasticArray::ensure(uint64_t bytes, uint64_t keep_free, std::string& err) {
     out_of_memory_ = false;
+    if (unusable_) {
+        err = "the array's backing is not known good: it is not grown again";
+        emit_ledger("ensure", true, "preflight", 0, 0);
+        return false;
+    }
     if (!front_door(err)) {
         emit_ledger("ensure", true, "sync", 0, 0);
         return false;
@@ -434,11 +439,19 @@ bool ElasticArray::back_host(uint64_t bytes, std::string& err) {
 void ElasticArray::trim(uint64_t bytes) {
     std::string err;
     if (!front_door(err)) return;
+    if (unusable_) {
+        emit_ledger("trim", false, "", 0, 0);
+        return;
+    }
     if (plain_ || !base_ || extents_.empty() || extents_.begin()->second.off < bytes) {
         emit_ledger("trim", false, "", 0, 0);
         return;
     }
-    cudaDeviceSynchronize();
+    if (cudaDeviceSynchronize() != cudaSuccess) {
+        unusable_ = true;   // a visit that did not confirm quiet: the backing is not trusted again
+        emit_ledger("trim", true, "sync", 0, 0);
+        return;
+    }
     uint64_t moved = 0;
     while (!extents_.empty() && !extents_.rbegin()->second.host && extents_.rbegin()->second.off >= bytes) {
         const auto& e = extents_.rbegin()->second;

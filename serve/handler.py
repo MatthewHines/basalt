@@ -7,7 +7,6 @@ import os
 import re
 import select
 import socket
-import subprocess
 import sys
 import threading
 import time
@@ -387,9 +386,12 @@ def make_handler(target: Service | Router):
                 name = router.shown().model or "unknown"
             except Exception:  # noqa: BLE001 - attribution must never break a response
                 name = "unknown"
-            self.send_header("x-ecm-engine", str(name))
+            try:
+                self.send_header("x-ecm-engine", str(name))
+            except Exception:  # noqa: BLE001 - nor may a header
+                pass
 
-        def _json(self, code, obj, extra=()):
+        def _json(self, code, obj):
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.json(code, obj)
             if self.sse_open:

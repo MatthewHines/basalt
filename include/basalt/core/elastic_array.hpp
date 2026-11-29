@@ -125,7 +125,6 @@ private:
     uint64_t extents_limit_ = 0;  // the user-facing extents region [0, extents_limit_)
     uint64_t backed_ = 0;         // bytes currently backed (extents cover [0, backed_))
     uint64_t gran_ = 0;           // device granule (== host granularity on the supported cards)
-    uint64_t step_ = 0;           // a grow maps whole steps of this many bytes (from open's step_granules)
     uint64_t host_start_ = kNoHost;
     bool unusable_ = false;       // a map, clear or release could not be confirmed: the range's backing is not known
     bool out_of_memory_ = false;  // the last ensure failed only because the device lacked the memory
