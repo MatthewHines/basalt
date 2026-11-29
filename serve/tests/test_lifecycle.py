@@ -186,7 +186,9 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(self.request("/v1/load", {})[0], 409)
         self.assertEqual(self.request("/v1/unload", {})[0], 409)
         self.assertEqual(self.engine.closes, 0)
-        self.assertEqual(self.request("/v1/load", {}, {"Content-Type": "text/plain"})[0], 415)
+        # the page law (Origin present): wrong content-type is still 415; a tool POST without Origin skips the gate (660e6bd1)
+        self.assertEqual(self.request("/v1/load", {}, {"Content-Type": "text/plain",
+                                                       "Origin": "http://" + self.base.split("://", 1)[1]})[0], 415)
 
 
     def test_llama_protocol_load_and_unload_match_the_v1_routes(self):
@@ -202,7 +204,9 @@ class Lifecycle(unittest.TestCase):
         code, status = self.request("/models/unload", {"model": self.svc.model})
         self.assertEqual(code, 200)
         self.assertFalse(status["loaded"])
-        self.assertEqual(self.request("/models/load", {}, {"Content-Type": "text/plain"})[0], 415)
+        # the page law (Origin present): wrong content-type is still 415; a tool POST without Origin skips the gate (660e6bd1)
+        self.assertEqual(self.request("/models/load", {}, {"Content-Type": "text/plain",
+                                                           "Origin": "http://" + self.base.split("://", 1)[1]})[0], 415)
         self.assertEqual(self.request("/models/load", {}, {"Origin": "https://other.example"})[0], 403)
         self.assertEqual(self.engine.closes, 1)
 
