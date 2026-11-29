@@ -686,14 +686,25 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                       (double) (n_vocab * n_embd * 2) / (double) kGiB);
     model::Result r;
     for (int i = 0; r.ok() && i < std::max(req.sessions, 1); ++i) {
-        std::unique_ptr<model::ModelSession> s = make_session(*this, err);
+        std::unique_ptr<model::ModelSession> s;
+        if (rebase_need_ && i > 0) {   // what THIS slot is about to cost: free just before its construction
+            size_t pre = 0, tot = 0;
+            cudaMemGetInfo(&pre, &tot);
+            basalt::log::info("basalt inkling2", "building session %d of %d: %zu MiB free on the card before it",
+                              i + 1, std::max(req.sessions, 1), pre >> 20);
+        }
+        s = make_session(*this, err);
         if (!s) r = {model::Status::Error, "inkling2: " + err};
         else sessions.push_back(std::move(s));
-        if (!r.ok() || i != 0 || !rebase_need_) continue;
-        // The shared arena just landed: rebase the KV pool on the card that remains after it and after what the
+        if (!r.ok() || !rebase_need_) continue;
+        // The shared arena just landed (i==0): rebase the KV pool on the card that remains after it and after what the
         // later sessions still need. The plan's shared term is an estimate blind to the call rows; this is not.
         size_t free_b = 0, total_b = 0;
         cudaMemGetInfo(&free_b, &total_b);
+        if (i > 0)   // the per-slot ledger the plan still can't see: what each session really cost the card
+            basalt::log::info("basalt inkling2", "session %d of %d built: %zu MiB free on the card", i + 1,
+                              std::max(req.sessions, 1), free_b >> 20);
+        if (i != 0) continue;
         if (shared_measured_ > shared_planned_ + 64 * kMiB || shared_planned_ > shared_measured_ + 64 * kMiB)
             basalt::log::info("basalt inkling2", "shared arena: the plan charged %.2f GiB, the constructor took %.2f GiB (the pool rebases accordingly)",
                               (double) shared_planned_ / (double) kGiB, (double) shared_measured_ / (double) kGiB);
