@@ -309,6 +309,7 @@ class DsparkBatch {
 public:
     DsparkBatch();
     ~DsparkBatch();
+    uint64_t alloc_bytes = 0;   // device bytes this batch cudaMalloced (counts toward the Shared's measured total)
     bool init(const DsparkWeights* w, int max_sessions, int max_rows, int tap_rows, float* tap, int64_t context, std::string& err);
     bool on() const { return w_ != nullptr || df2_ != nullptr; }
     void commit(DsparkHook* const* hooks, int n_seg, const basalt::kernels::WindowSegs* at_d, const int32_t* pos_d, int rows,
