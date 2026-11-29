@@ -277,25 +277,17 @@ bool ElasticArray::open(uint64_t bytes, std::string& err, uint32_t step_granules
         dev = -1;
     }
     if (vmm::supported()) {
-        constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
-        const uint64_t g = vmm::granularity();
-        if (g > 0 && bytes <= kMax - (g - 1)) {
-            const uint64_t mult = step_granules > 0 ? (uint64_t) step_granules : 1;
-            const uint64_t step = g <= kMax / mult ? g * mult : g;
-            const uint64_t lim = (bytes + g - 1) / g * g;
-            if (lim <= kMax - 2 * g) {           // the tail's two granule windows fit
-                const uint64_t res = lim + 2 * g;
-                if (uint8_t* va = vmm::reserve(res); va != nullptr) {
-                    device_ = dev;
-                    gran_ = g;
-                    step_ = step;
-                    extents_limit_ = lim;
-                    reserved_ = res;             // W_d/W_h in the tail
-                    base_ = va;
-                    scratch_d_va_ = reinterpret_cast<uint64_t>(base_) + extents_limit_;
-                    scratch_h_va_ = reinterpret_cast<uint64_t>(base_) + extents_limit_ + gran_;
-                    return true;
-                }
+        gran_ = vmm::granularity();
+        (void) step_granules;   // grow rounding is the caller's law (ensure() maps exactly what it is asked)
+        if (gran_) {
+            extents_limit_ = (bytes + gran_ - 1) / gran_ * gran_;
+            reserved_ = extents_limit_ + 2 * gran_;   // W_d/W_h in the tail
+            base_ = vmm::reserve(reserved_);
+            if (base_) {
+                device_ = dev;
+                scratch_d_va_ = reinterpret_cast<uint64_t>(base_) + extents_limit_;
+                scratch_h_va_ = reinterpret_cast<uint64_t>(base_) + extents_limit_ + gran_;
+                return true;
             }
         }
     }
@@ -322,20 +314,17 @@ bool ElasticArray::open(uint64_t bytes, std::string& err, uint32_t step_granules
 }
 
 uint64_t ElasticArray::growth(uint64_t bytes) const {
-<<<<<<< HEAD
-    if (!base_ || plain_ || gran_ == 0 || step_ == 0 || bytes <= backed_ || bytes > reserved_) return 0;
-    constexpr uint64_t kMax = std::numeric_limits<uint64_t>::max();
-    const uint64_t rounded = bytes <= kMax - (step_ - 1) ? (bytes + step_ - 1) / step_ * step_ : reserved_;
-    const uint64_t target = std::min(reserved_, rounded);
-    return target > backed_ ? target - backed_ : 0;
-=======
     if (bytes <= backed_ || bytes > extents_limit_) return 0;
     return std::min((bytes + gran_ - 1) / gran_ * gran_, extents_limit_) - backed_;
->>>>>>> 8dfb25d3 (elastic S1 rehome: promote/demote procedures and repair sweeps per S1-DESIGN pass 5.3; composed maps stay mapped-without-access on access failure (the procedure owns the cleanup unmap, L2b), unmap_only reports the result so retries are real, and the fail-shim gains positional fail_after for row tests; vmm_fail_test + elastic_rehome_test cover the T7 brackets, the S4/S4b repairs, and 500 rehome cycles)
 }
 
 bool ElasticArray::ensure(uint64_t bytes, uint64_t keep_free, std::string& err) {
     out_of_memory_ = false;
+    if (unusable_) {
+        err = "the array's backing is not known good: it is not grown again";
+        emit_ledger("ensure", true, "preflight", 0, 0);
+        return false;
+    }
     if (!front_door(err)) {
         emit_ledger("ensure", true, "sync", 0, 0);
         return false;
@@ -357,20 +346,7 @@ bool ElasticArray::ensure(uint64_t bytes, uint64_t keep_free, std::string& err) 
         if (bytes > host_start_) bytes = host_start_;
         if (bytes <= backed_) return true;
     }
-<<<<<<< HEAD
-    const uint64_t n = growth(bytes);
-    if (n == 0) return true;
     const OnDevice on_device(device_);
-    const uint64_t want = backed_ + n;
-    if (keep_free > 0) {
-        uint64_t free_b = 0, total_b = 0;
-        std::string why;
-        if (!device_memory(-1, free_b, total_b, why)) {
-            err = "cannot read the free device memory: " + why;
-            return false;
-        }
-        if (keep_free > free_b || n > free_b - keep_free) {
-=======
     uint64_t free_b = 0, total_b = 0;
     std::string why;
     if (!read_free(free_b, total_b, why)) {
@@ -386,7 +362,6 @@ bool ElasticArray::ensure(uint64_t bytes, uint64_t keep_free, std::string& err) 
     while (at < want) {
         const uint64_t n = std::min(gran_, want - at);
         if (keep_free > 0 && free_b < n + keep_free) {
->>>>>>> 8dfb25d3 (elastic S1 rehome: promote/demote procedures and repair sweeps per S1-DESIGN pass 5.3; composed maps stay mapped-without-access on access failure (the procedure owns the cleanup unmap, L2b), unmap_only reports the result so retries are real, and the fail-shim gains positional fail_after for row tests; vmm_fail_test + elastic_rehome_test cover the T7 brackets, the S4/S4b repairs, and 500 rehome cycles)
             err = "the VRAM reserve of " + std::to_string(keep_free >> 20) + " MiB stays free";
             emit_ledger("ensure", true, "floor", moved, free_b);
             return false;
@@ -475,20 +450,22 @@ bool ElasticArray::back_host(uint64_t bytes, std::string& err) {
 }
 
 void ElasticArray::trim(uint64_t bytes) {
-<<<<<<< HEAD
-    if (unusable_ || plain_ || !base_ || extents_.empty() || extents_.back().off < bytes) return;
-    const OnDevice on_device(device_);
-    if (cudaDeviceSynchronize() != cudaSuccess) {   // a reader may still use what would go
-        unusable_ = true;
-=======
     std::string err;
     if (!front_door(err)) return;
-    if (plain_ || !base_ || extents_.empty() || extents_.begin()->second.off < bytes) {
+    if (unusable_) {
         emit_ledger("trim", false, "", 0, 0);
->>>>>>> 8dfb25d3 (elastic S1 rehome: promote/demote procedures and repair sweeps per S1-DESIGN pass 5.3; composed maps stay mapped-without-access on access failure (the procedure owns the cleanup unmap, L2b), unmap_only reports the result so retries are real, and the fail-shim gains positional fail_after for row tests; vmm_fail_test + elastic_rehome_test cover the T7 brackets, the S4/S4b repairs, and 500 rehome cycles)
         return;
     }
-    cudaDeviceSynchronize();
+    if (plain_ || !base_ || extents_.empty() || extents_.back().off < bytes) {
+        emit_ledger("trim", false, "", 0, 0);
+        return;
+    }
+    const OnDevice on_device(device_);
+    if (cudaDeviceSynchronize() != cudaSuccess) {   // a reader may still use what would go
+        unusable_ = true;   // a visit that did not confirm quiet: the backing is not trusted again
+        emit_ledger("trim", true, "sync", 0, 0);
+        return;
+    }
     uint64_t moved = 0;
     while (!extents_.empty() && !extents_.rbegin()->second.host && extents_.rbegin()->second.off >= bytes) {
         const auto& e = extents_.rbegin()->second;

@@ -25,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable a
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, kv_rails_words, model_line, model_settings, more_samplers_on,
-                          rails_clock_spoken, sampling_defaults_from_config, sampling_items, shared_line, slot_share,
-                          slots_text, start_items, with_spec)
+                          rails_clock_spoken, sampling_defaults_from_config, sampling_items, shared_line, slots_text,
+                          start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402

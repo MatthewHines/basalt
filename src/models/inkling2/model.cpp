@@ -612,9 +612,6 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         }
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
-        if (kv_res_ > 0)
-            basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
-                              (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, int8_, kv_res_) / (double) kGiB);
         if (req.expert_cache <= 0 && kv_res_ == 0) {
             size_t free_b = 0, total_b = 0;
             cudaMemGetInfo(&free_b, &total_b);
@@ -661,6 +658,9 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
             }
         }
         if (model::Result r = size_pool(0, free_b); !r.ok()) return r;
+        if (kv_res_ > 0)
+            basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
+                              (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, int8_, kv_res_) / (double) kGiB);
         ctx_ = want;
         }
         // the sampler's list for a request without a top-k limit (top_k 0 or above 64), counted in the first card's shared
@@ -1514,6 +1514,7 @@ bool InklingModel::loan_ready() {
                 loan_stage_ = va;
                 loan_stage_bytes_ = bytes;
             } else {
+                core::vmm::unmap_only(va + done * gran, gran);   // AccessFail leaves it mapped (L2b): the caller unmaps
                 core::vmm::unmap_only(va, done * gran);
                 core::vmm::release_range(va, bytes);
             }
