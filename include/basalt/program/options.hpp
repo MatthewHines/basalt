@@ -59,6 +59,7 @@ struct CommonOptions {
     int64_t kv_idle_demote_seconds = 0;   // --kv-idle-demote-seconds: retire an idle lane's KV slice after N s (0: off)
     int64_t kv_keep_warm_cells = 8192;    // --kv-keep-warm-cells: newest cells that stay device-backed through a retire
     bool kv_keep_warm_adaptive = false;   // --kv-keep-warm-adaptive: band the keep target on measured pressure (S3-M1)
+    bool kv_keep_warm_adaptive_given = false;  // the switch spoken on the command line, either form (KV-R2 D1: an explicit switch beats the clock default)
     int64_t kv_adaptive_low_mib = 1024;   // --kv-adaptive-low-mib: below reserve + this, a retire keeps nothing (S3-M1)
     bool kv_admit_negotiate = false;      // --kv-admit-negotiate: idle lanes fund a waking lane's declared growth (S3-M2)
     bool kv_retire_donate = false;        // --kv-retire-donate: a live sibling's unfunded host span pre-prices a retire (KV-R1)

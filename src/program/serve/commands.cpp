@@ -293,7 +293,11 @@ void Runtime::retire_idle_lanes() {
             continue;
         }
         basalt::core::kv_policy_note_retired(now_s, kv_pol[i]);
-        if (donate_fire && freed > 0) basalt::core::kv_policy_note_donated(kv_pol[i]);   // KV-R1: spent for this cycle (after the retired note - ordering law)
+        // KV-R1: spent for this cycle (after the retired note - ordering law). KV-R2 H2 (verified,
+        // unchanged): a freed-0 retire marks the DECISION-line cycle, not the donation budget -
+        // `donated` stays unset unless bytes actually moved, so the pending wake's price still rides
+        // the next cycle (the freed-0 donate rows in the R2 drill prove the budget survives).
+        if (donate_fire && freed > 0) basalt::core::kv_policy_note_donated(kv_pol[i]);
         // The decision line logs even at freed 0: a room band that skipped a retire and a window band that
         // found nothing past its keep are facts worth seeing once per idle cycle (the retired mark gates it).
         basalt::log::info("basalt serve", "kv retire: lane %zu settled band %s (%lld warm cells kept, %.2f GiB moved, "
@@ -375,6 +379,9 @@ void Runtime::prompt_closed(uint64_t handle) {
     }
     if (o.kv_idle_demote_seconds <= 0 || lane >= kv_idle_at.size()) return;   // off = exactly the old erase
     if (batch_on() && lane < bs.size() && bs[lane].active) return;   // mid-round close: the round and the tick govern
+    // KV-R2 H3: this close IS the lane's idle edge - stamp the clock so the freshness guard above
+    // (and the tick) read the truth: a lane that closed this instant is too fresh to pay again.
+    kv_idle_at[lane] = Clock::now();
     auto& s = slot_session((int) lane);
     const basalt::core::KvPolicyConf conf = kv_conf(o);
     uint64_t free_bytes = 0;
@@ -400,7 +407,7 @@ void Runtime::prompt_closed(uint64_t handle) {
         // The refusal speaks in the future tense: nothing moved yet (a retired past-tense proof on a
         // refused retire would be a wire lie - reviewB3(e)).
         basalt::log::info("basalt serve", "kv donate: lane %zu %s; the next tick retries (%s)", lane,
-                          donation ? "will retire for a pending wake" : "closed under pressure", err.c_str());
+                          donation ? "will retire for a pending wake" : "will retire as it closes under pressure", err.c_str());   // KV-R2 H4: both refusals speak the future
         return;
     }
     if (lane < kv_pol.size()) basalt::core::kv_policy_note_retired(kv_secs(Clock::now()), kv_pol[lane]);
@@ -519,15 +526,20 @@ void Runtime::kv_negotiate_arrival(int slot, uint64_t max_new, const std::string
         if ((int) i == slot) continue;
         if (batch_on() && i < bs.size() && bs[i].active) continue;   // only idle lanes pay
         if (now_s < kv_secs(kv_idle_at[i]) + 0.05) continue;   // mid-copy pays nothing; a FRESH idle is exactly the payer
+        if (i < kv_pol.size() && kv_pol[i].donated) continue;   // KV-R2 H1: negotiation consults the once-per-cycle too - a lane that has paid this cycle pays no more
         auto& s = slot_session((int) i);
         // The payer is the lane that still HOLDS device backing. The tick's band law is the other clock: a lane
         // idle through the window's edge has ALREADY settled toward host (its wake is S2's read-keyed re-warm;
         // the band's keep is all it holds). Both clocks act, neither twice: at the quiet gate the tick retires,
         // mid-window (batch ON) an arrival negotiates. What each payer keeps is the band's to price — here, and
         // in the pure law below — never guessed twice.
-        const uint64_t backed = s.kv_backed_bytes();
-        if (backed < (16ull << 20)) continue;   // settled (or near it): there is nothing here to hand over
-        lanes.push_back({(uint64_t) i, s.kv_live_bytes(), backed, cb});
+        // KV-R2 (D2): the payer measure is DEVICE bytes - what a retire can free from the card.
+        // kv_backed_bytes (device + host) inverted the economics: a fresh, fully device-backed
+        // lane - the best payer - read as settled under the old sum once host bytes entered it,
+        // and a host-retired lane kept paying what it no longer held on the card.
+        const uint64_t payer_bytes = s.kv_device_bytes();
+        if (payer_bytes < (16ull << 20)) continue;   // nothing device-backed: there is nothing here to hand over
+        lanes.push_back({(uint64_t) i, s.kv_live_bytes(), payer_bytes, cb});
     }
     uint64_t freed_est = 0;
     const auto plan = basalt::core::kv_negotiate_keeps(free_bytes, reserve_bytes, demand_bytes, lanes,
@@ -551,8 +563,12 @@ void Runtime::kv_negotiate_arrival(int slot, uint64_t max_new, const std::string
             continue;
         }
         funded += freed;
-        if (act.id < kv_pol.size())
+        if (act.id < kv_pol.size()) {
             basalt::core::kv_policy_note_retired(now_s, kv_pol[(size_t) act.id]);   // the tick honors this retirement
+            // KV-R2 H1: a paid negotiation IS this lane's donation for the cycle - "both clocks act,
+            // neither twice" now holds on this path (note_wake resets the budget, as on the tick).
+            if (freed > 0) basalt::core::kv_policy_note_donated(kv_pol[(size_t) act.id]);
+        }
         basalt::log::info("basalt serve",
                           "kv negotiate: lane %llu settled band %s (%lld warm cells kept, %.2f GiB handed over, "
                           "funded %.2f GiB)",
