@@ -1058,6 +1058,7 @@ void* DsparkBatch::dev(size_t bytes, bool& ok) {
     }
     cudaMemset(p, 0, std::max<size_t>(bytes, 16));
     allocs_.push_back(p);
+    alloc_bytes += std::max<size_t>(bytes, 16);   // the batched drafter's own total (the Shared reports the sum)
     return p;
 }
 

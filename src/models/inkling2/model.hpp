@@ -103,6 +103,11 @@ public:
     ImageEncoder& encoder() const { return vis_; }
     /// What the sessions share (session.cpp's Shared): made by the first, gone with the last.
     std::weak_ptr<void>& shared() { return shared_; }
+    /// The shared arena's measured bytes (the constructor sums its own cudaMallocs) against the plan's charge:
+    /// the pool is rebased on the measurement after the first session exists, not on the estimate.
+    void add_shared_measured(uint64_t b) { shared_measured_ += b; }
+    uint64_t shared_measured() const { return shared_measured_; }
+    uint64_t shared_planned_ = 0, shared_measured_ = 0, rebase_need_ = 0;
     const DsparkWeights* dspark() const { return dspark_.get(); }   // DSPARK HOOK: null without a drafter or with --spec 1
     /// Whether expert e of layer l is on the card (every one, unless the context asked for made some spill to RAM), a
     /// loaned copy aside.

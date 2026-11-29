@@ -146,6 +146,7 @@ struct Shared {
         cudaSetDevice(dev);
         if (hand) cudaFreeHost(hand);
     }
+    uint64_t alloc_bytes = 0;   // the device bytes this Shared cudaMalloced (the sum the pool rebase measures against)
     bool init(InklingModel& m, cudaStream_t stream, int max_pulls, std::string& err) {
         max_rows = call_rows_of(m);
         if (!alloc_scratch(m, x, m.device(), true, err)) return false;
@@ -167,8 +168,10 @@ struct Shared {
             ds_batch = std::make_unique<DsparkBatch>();
             if (!ds_batch->init(m.dspark(), m.sessions(), max_rows, std::max(max_rows, kPromptChunk), tap, m.context(), err))
                 return false;
+            alloc_bytes += ds_batch->alloc_bytes;   // the batched drafter scales with the slots too
         }
         prompt = make_prompt(m, stream, err);   // PROMPT HOOK
+        m.add_shared_measured(alloc_bytes);     // the rebase (model.cpp): the plan charged an estimate; this is the sum
         return prompt != nullptr || err.empty();
     }
     // One card's scratch on the current device; the first card's also the drafter's tap.
@@ -182,6 +185,7 @@ struct Shared {
                 return nullptr;
             }
             bufs.emplace_back(dev, p);
+            alloc_bytes += std::max<size_t>(bytes, 16);   // the Shared's own total: what the pool rebase measures against
             return p;
         };
         auto f = [&](int64_t n) { return (float*) alloc((size_t) n * 4); };
@@ -446,7 +450,12 @@ public:
             if (ok && cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) ok = false;
         arena_rem_[0] = arena_rem_[1] = 0;
         if (!ok) {
-            if (err.empty()) err = "out of device memory for the session";
+            if (err.empty()) {
+                size_t free_b = 0, total_b = 0;
+                cudaMemGetInfo(&free_b, &total_b);   // what CUDA itself sees (the reserve, if held, is out of this)
+                err = "out of device memory for the session (the ask cudaMalloc refused: " +
+                      std::to_string(failed_bytes_ >> 20) + " MiB; free seen: " + std::to_string(free_b >> 20) + " MiB)";
+            }
             return false;
         }
         // the scratch every session of the model shares: the first session makes it
@@ -1521,6 +1530,8 @@ public:
 private:
     int64_t expert_pairs() const { return (int64_t) g_.n_layers * g_.n_expert; }
 
+    size_t failed_bytes_ = 0;   // the ask cudaMalloc last refused (the honest session error line)
+
     // On the current device.
     void* alloc(size_t bytes, bool& ok) {
         if (!ok) return nullptr;
@@ -1538,6 +1549,7 @@ private:
         void* p = nullptr;
         if (cudaMalloc(&p, std::max<size_t>(bytes, 16)) != cudaSuccess) {
             ok = false;
+            failed_bytes_ = aligned;
             return nullptr;
         }
         bufs_.emplace_back(dev, p);

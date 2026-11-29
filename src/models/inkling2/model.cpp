@@ -475,6 +475,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         // a position's bytes in card c's pool, granules aside
         const auto per_on = [&](int c) { return one_on(c, 2, 1) - one_on(c, 1, 1); };
         const uint64_t shared = shared_bytes(g, dspark_ != nullptr, true);
+        shared_planned_ = shared;   // the arena's honesty check: the constructor measures what this charged
         // what card c keeps beside its pool: the sessions' own buffers, what they share and the spare
         const auto kept_on = [&](int c) {
             return own_on(c) * (uint64_t) n_sess + (c == 0 ? shared + batch_graphs_bytes(n_sess) + spare : shared_bytes(g, false, false) + kCardSpare);
@@ -640,6 +641,12 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
             basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
                               (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, int8_, kv_res_) / (double) kGiB);
         ctx_ = want;
+        // what the sessions after the first still need beside the pool: their own buffers, their caches' start
+        // backing, the card's reserve and the late-load room. The pool rebases to the free that is left once
+        // the first session's shared arena (which scales with the call rows, the estimate does not) has landed.
+        rebase_need_ = n_sess > 1
+            ? (uint64_t) (n_sess - 1) * (own_on(0) + one_on(0, std::min(want, core::kElasticKvBase), gran)) + spare + kLateRoom
+            : 0;
         }
         // the sampler's list for a request without a top-k limit (top_k 0 or above 64), counted in the first card's shared
         // bytes: made now, so no request allocates it beside a full pool
@@ -682,6 +689,25 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         std::unique_ptr<model::ModelSession> s = make_session(*this, err);
         if (!s) r = {model::Status::Error, "inkling2: " + err};
         else sessions.push_back(std::move(s));
+        if (!r.ok() || i != 0 || !rebase_need_) continue;
+        // The shared arena just landed: rebase the KV pool on the card that remains after it and after what the
+        // later sessions still need. The plan's shared term is an estimate blind to the call rows; this is not.
+        size_t free_b = 0, total_b = 0;
+        cudaMemGetInfo(&free_b, &total_b);
+        if (shared_measured_ > shared_planned_ + 64 * kMiB || shared_planned_ > shared_measured_ + 64 * kMiB)
+            basalt::log::info("basalt inkling2", "shared arena: the plan charged %.2f GiB, the constructor took %.2f GiB (the pool rebases accordingly)",
+                              (double) shared_planned_ / (double) kGiB, (double) shared_measured_ / (double) kGiB);
+        if (free_b < rebase_need_)
+            return {model::Status::Error, "inkling2: " + std::to_string(std::max(req.sessions, 1)) +
+                                          " sessions need " + std::to_string(rebase_need_ >> 20) +
+                                          " MiB beside the KV pool (the measured arena's sessions' own buffers and start"
+                                          " backing, the reserve); " + std::to_string(free_b >> 20) +
+                                          " MiB are free: this shape does not fit this card"};
+        if ((uint64_t) free_b - rebase_need_ < kv_pool_[0].budget()) {
+            kv_pool_[0].set_budget((uint64_t) free_b - rebase_need_);
+            basalt::log::info("basalt inkling2", "KV pool rebased to %.0f MiB (%.0f MiB free after the first session)",
+                              (double) kv_pool_[0].budget() / (double) kMiB, (double) free_b / (double) kMiB);
+        }
     }
     return r;
 }
