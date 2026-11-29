@@ -614,7 +614,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         basalt::core::gpu_mem_info(&free_b, &total_b);
         if (kv_res_ > 0)
             basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
-                              (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, kv_res_) / (double) kGiB);
+                              (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, int8_, kv_res_) / (double) kGiB);
         if (req.expert_cache <= 0 && kv_res_ == 0) {
             size_t free_b = 0, total_b = 0;
             cudaMemGetInfo(&free_b, &total_b);
@@ -635,7 +635,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                 return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session even with no KV: --max-context " + std::to_string(want) + " does not fit, free " + std::to_string(free_b >> 20) + " MiB");
             const uint64_t shared0 = shared_bytes(g, dspark_ != nullptr, true);   // the scratch every slot shares, charged once
             const uint64_t want_full = full_e + (session_device_bytes(g, want, fp8_, int8_, 0) +
-                                                 (dspark_ ? dspark_session_bytes(pack_, want) : 0)) * n_sess + shared0 + spare;
+                                                 (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess + shared0 + spare;
             // the same margin the spill plan keeps: the driver's rounding on the per-layer allocations lands after the plan.
             // Without it the check below rejects a plan this block made — an exact fit is a coin flip, not a fit.
             const uint64_t plan_margin = 128 * kMiB;
@@ -646,7 +646,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                 const uint64_t per_pos = (uint64_t) global * 2ull * kKvHeads * kv_cache_row_bytes(fp8_, int8_);
                 const uint64_t budget = free_b - spare - shared0 - full_e - plan_margin;
                 const uint64_t base_cost = (session_device_bytes(g, 0, fp8_, int8_, 0) +
-                                            (dspark_ ? dspark_session_bytes(pack_, want) : 0)) * n_sess;
+                                            (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess;
                 if (budget <= base_cost)
                     return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session's rings and scratch; free " + std::to_string(budget >> 20) + " MiB");
                 const int64_t fit = (int64_t) ((budget - base_cost) / per_pos);
@@ -1509,7 +1509,7 @@ bool InklingModel::loan_ready() {
         const uint64_t bytes = (uint64_t) staging_.size() * gran;
         if (uint8_t* va = core::vmm::reserve(bytes)) {
             size_t done = 0;
-            while (done < staging_.size() && core::vmm::map_handle(va + done * gran, gran, staging_[done])) ++done;
+            while (done < staging_.size() && core::vmm::map_handle(va + done * gran, gran, staging_[done]) == core::vmm::MapOutcome::Ok) ++done;
             if (done == staging_.size()) {
                 loan_stage_ = va;
                 loan_stage_bytes_ = bytes;
