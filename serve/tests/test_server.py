@@ -2483,11 +2483,15 @@ class OwnPage(unittest.TestCase):
                 return e.code, json.loads(e.read())
 
     def test_only_server_s_own_page_may_control_the_model(self):
-        code, _ = self.req("/load", None, {"Content-Type": "text/plain"}, raw=b"{}")
+        host = self.base.split("://", 1)[1]
+        # a browser page always sends Origin: from a page, JSON is required (415 on a wrong type)
+        code, _ = self.req("/load", None, {"Content-Type": "text/plain", "Origin": "http://" + host}, raw=b"{}")
         self.assertEqual(code, 415)
+        # a tool sends no Origin (b99ed5fb/660e6bd1): the content-type gate does not apply to it
+        code, _ = self.req("/load", None, {"Content-Type": "text/plain"}, raw=b"{}")
+        self.assertEqual(code, 200)
         code, _ = self.req("/load", {}, {"Origin": "http://evil.example"})
         self.assertEqual(code, 403)
-        host = self.base.split("://", 1)[1]
         code, _ = self.req("/load", {}, {"Origin": "http://" + host})
         self.assertEqual(code, 200)
 

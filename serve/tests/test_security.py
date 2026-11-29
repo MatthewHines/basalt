@@ -267,10 +267,15 @@ class OverHttp(unittest.TestCase):
 
     def test_unload_and_load_need_json_from_the_own_page(self):
         self.start()
-        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        origin = {"Origin": f"http://127.0.0.1:{self.port}"}   # a browser page always sends Origin
+        form = {"Content-Type": "application/x-www-form-urlencoded", **origin}
         for path in ("/unload", "/load"):
+            # the page form (Origin present): JSON stays required (the CSRF simple-request law holds)
             self.assertEqual(self.req("POST", path, b"a=1", form)[0], 415, path)
-            self.assertEqual(self.req("POST", path, b"", {})[0], 415, path)
+            self.assertEqual(self.req("POST", path, b"", origin)[0], 415, path)
+            # the tool form (NO Origin - b99ed5fb/660e6bd1): the content-type gate does not apply
+            self.assertEqual(self.req("POST", path, {}, {
+                "Content-Type": "application/x-www-form-urlencoded"})[0], 200, path)
             self.assertEqual(self.req("POST", path, {}, {"Content-Type": "application/json",
                                                          "Origin": "http://evil.example.com"})[0], 403, path)
         self.assertEqual(self.req("POST", "/unload", {}, {"Content-Type": "application/json"})[0], 200)
@@ -309,9 +314,11 @@ class OverHttp(unittest.TestCase):
         self.start()
         for path in ("/v1/load", "/v1/unload", "/models/load", "/models/unload",
                      "/api/pricing", "/api/totals-reset", "/v1/vram"):
-            # non-JSON form POST must get 415 (not 400 from JSON parse)
+            # non-JSON form POST from a page (Origin present) must get 415 (not 400 from JSON parse);
+            # a tool POST carries no Origin and skips the gate (660e6bd1) — the page form is what this row guards
             self.assertEqual(self.req("POST", path, b"a=1",
-                                      {"Content-Type": "application/x-www-form-urlencoded"})[0], 415, path)
+                                      {"Content-Type": "application/x-www-form-urlencoded",
+                                       "Origin": f"http://127.0.0.1:{self.port}"})[0], 415, path)
             # foreign Origin with huge Content-Length is rejected before reading the body
             with socket.create_connection(("127.0.0.1", self.port), timeout=5) as s:
                 s.sendall((f"POST {path} HTTP/1.0\r\nHost: 127.0.0.1:{self.port}\r\n"
