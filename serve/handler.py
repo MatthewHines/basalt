@@ -261,15 +261,16 @@ def make_handler(target: Service | Router):
             return self._read(length)
 
         def _is_json_content_type(self) -> bool:
-            # Without a Content-Type there is nothing to contradict JSON, and no browser form is
-            # ever headerless (a form POST always names its type), so infer JSON - the only body
-            # shape the API speaks. An explicit non-JSON type still answers 415, so the CSRF
-            # simple-request shapes (form encodings) keep failing this gate exactly as before.
-            # (11-29 usability fix: headerless tool POSTs kept tripping the 415 in production.)
+            # The gate guards browser pages - and a browser page always sends Origin (fetch or
+            # form). Without Origin the caller is a tool, not a page: accept its body whatever
+            # content-type its HTTP library defaulted (urllib silently sends form-urlencoded!),
+            # and a non-JSON body still fails JSON parsing as a 400. With Origin the strict
+            # rule stands: JSON or nothing, so form-encoded CSRF requests keep failing here.
+            # (11-29 usability fix x2: headerless infers JSON; now also no-Origin tool POSTs.)
             ct = self.headers.get("Content-Type")
-            if not ct or not ct.strip():
-                return True
-            return ct.split(";", 1)[0].strip().lower() == "application/json"
+            if not self.headers.get("Origin"):
+                return True  # tool, not page: JSON parsing below is the real gate
+            return (ct or "").split(";", 1)[0].strip().lower() == "application/json"
 
         def _foreign_page(self) -> bool:
             """Without an API key, refuse a /v1 or tokenizer POST from another site's page: its Origin must be
