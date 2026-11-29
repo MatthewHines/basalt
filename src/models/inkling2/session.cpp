@@ -33,6 +33,7 @@
 #include "basalt/log.hpp"
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/models/inkling2/kernels.hpp"
+#include "basalt/models/inkling2/kv_span.hpp"
 #include "basalt/program/expert_spill.hpp"
 #include "models/inkling2/caches.hpp"
 #include "models/inkling2/cpu_experts.hpp"
@@ -510,6 +511,7 @@ public:
         if (!dspark_.init(m_.dspark(), g_, m_.context(), call_rows, sh_->tap, m_.flags().diag_dump,   // DSPARK HOOKS
                           m_.cache_int8(), err))
             return false;
+        dspark_.set_exact_target(m_.kv_rewarm_exact());   // KV-R3 (D4): df2's rings grow off the grid target under the same switch
         count_backed();
         // the caches backed at start: with the pool a grow step of each (a short conversation's admission maps nothing, and
         // a trim keeps it), without it the whole context, held
@@ -637,7 +639,10 @@ protected:
     // the call sites do not gate on retired state — the extent table is the truth. History re-warm is OQ-3.
     void rewarm_incoming(int64_t pos_lo, int64_t pos_hi) {
         if (elastic_.empty() || pos_hi <= pos_lo) return;   // pos_lo guards emptiness only; the span starts at 0
-        const int64_t hi = std::min<int64_t>(m_.context(), pos_hi + kElasticKvStep);
+        // KV-R3 (D1): ON takes the EXACT live span (incoming vs the lane's live tail); the byte-grid
+        // mirror below is the only margin (margin 0). OFF keeps the +kElasticKvStep write-ahead bet,
+        // byte-identical. The law itself lives in kv_span.hpp so bench row B1 rides the same formula.
+        const int64_t hi = rewarm_span_hi(m_.context(), pos_hi, live_top_, m_.kv_rewarm_exact(), kElasticKvStep);
         const uint64_t cb = cell_bytes();
         uint64_t moved = 0;
         size_t free0 = 0, total = 0;
@@ -1146,7 +1151,7 @@ public:
     bool ensure_positions(int64_t positions, std::string& err) {
         if (positions > live_top_) live_top_ = positions;   // S2 (R3): the live tail, in cells, is what keep-warm keeps
         if (positions <= backed_) return true;
-        const int64_t target = std::min<int64_t>(m_.context(), (positions + kv_step() - 1) / kv_step() * kv_step());
+        const int64_t target = grow_target(m_.context(), positions, kv_step());   // KV-R3: the B2 law, lifted to kv_span.hpp
         const uint64_t bytes = cell_bytes() * (uint64_t) target;
         uint64_t grow = grow_bytes(target, positions);
         const uint64_t keep_free = m_.held_free(kElasticKeep);

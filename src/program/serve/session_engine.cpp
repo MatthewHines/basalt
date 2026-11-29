@@ -129,6 +129,8 @@ public:
                         o.kv_keep_warm_adaptive ? 1 : 0, o.kv_admit_negotiate ? 1 : 0,
                         (long long) o.kv_adaptive_low_mib,
                         o.kv_retire_donate ? " kv_rails_donate=1" : "");   // KV-R1: only when ON - off is byte-identical
+        if (o.kv_rewarm_exact)
+            std::printf("INFO kv_rails_rewarm_exact=1\n");   // KV-R3: only when ON - off is byte-identical; /v1/status republishes under kv.rrails
         kv_ceiling_note();
         std::printf("READY %lld stop\n", (long long) o.max_context);
         std::fflush(stdout);

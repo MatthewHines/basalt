@@ -63,6 +63,7 @@ struct CommonOptions {
     int64_t kv_adaptive_low_mib = 1024;   // --kv-adaptive-low-mib: below reserve + this, a retire keeps nothing (S3-M1)
     bool kv_admit_negotiate = false;      // --kv-admit-negotiate: idle lanes fund a waking lane's declared growth (S3-M2)
     bool kv_retire_donate = false;        // --kv-retire-donate: a live sibling's unfunded host span pre-prices a retire (KV-R1)
+    bool kv_rewarm_exact = false;         // --kv-rewarm-exact: a wake's rewarm takes the exact live span, no +8192 bet (KV-R3)
     int diag_rows = 0;
     /// --diag-gpu-cut N: diagnostic, a two-card split's second card from layer N on, whatever the shares give (0: off)
     int diag_gpu_cut = 0;

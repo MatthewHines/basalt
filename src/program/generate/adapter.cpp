@@ -464,6 +464,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         lreq.kv_adaptive_low_mib = o.kv_adaptive_low_mib;
         lreq.kv_admit_negotiate = o.kv_admit_negotiate;
         lreq.kv_retire_donate = o.kv_retire_donate;
+        lreq.kv_rewarm_exact = o.kv_rewarm_exact;   // KV-R3 (D1)
         lreq.diag_rows = o.diag_rows;
         const basalt::model::Result r = adapter->start(lreq, started);
         if (!r.ok() || started.sessions.empty()) return fatal_start_error(r.message);

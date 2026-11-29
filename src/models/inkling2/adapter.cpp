@@ -100,6 +100,14 @@ public:
             o.kv_retire_donate = false;
             return true;
         }
+        if (a == "--kv-rewarm-exact") {   // KV-R3 (D1): the wake's rewarm takes the exact live span (switch)
+            o.kv_rewarm_exact = true;
+            return true;
+        }
+        if (a == "--no-kv-rewarm-exact") {   // the explicit off (the flag ships off; the word stays honest)
+            o.kv_rewarm_exact = false;
+            return true;
+        }
         return dspark_parse_flag(a, args, o);   // DSPARK HOOK
     }
 
