@@ -630,7 +630,12 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                 }
             }
         }
-        if (model::Result r = size_pool(0, free_b); !r.ok()) return r;
+        // The dense weights ride the same queued reads as the experts but land AFTER this measurement (the layer loop
+        // only counted them into `dense`): size_pool can't see them, so charge them against the free we hand it.
+        // Uncharged, the pool budget resells the card's dense bytes and the last session dies mid-construction
+        // "out of device memory for the session" — seen at 3 slots, where the resale no longer hides under the spare.
+        const uint64_t late_dense = dense;   // the experts placed above; the dense weights have not
+        if (model::Result r = size_pool(0, free_b > late_dense ? free_b - late_dense : 0); !r.ok()) return r;
         if (kv_res_ > 0)
             basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
                               (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, int8_, kv_res_) / (double) kGiB);
