@@ -743,12 +743,21 @@ protected:
         free_bytes = f;
         return true;
     }
-    // S3-M2: the negotiation's two payer measurements: what one cell costs, and what this lane still
-    // holds device-backed (the retire moves exactly this pool's runs).
+    // S3-M2: the lane's two measurements for the machinery: what one cell costs, and the lane's
+    // backing footprint (device AND host — the retire moves this pool's runs). KV-R2 (D2): the
+    // negotiation's PAYER measure is the narrower kv_device_bytes() below, not this sum.
     uint64_t kv_cell_bytes() const override { return cell_bytes(); }
     uint64_t kv_backed_bytes() const override {
         uint64_t b = 0;
         for (const auto& a : elastic_) b += a->backed();
+        return b;
+    }
+    // KV-R2 (D2): the payer measure - the extent table's device runs summed (the same truth
+    // kv_retire spends; never inferred from host_start()).
+    uint64_t kv_device_bytes() const override {
+        uint64_t b = 0;
+        for (const auto& a : elastic_)
+            for (const auto& run : a->device_runs()) b += run.second;
         return b;
     }
     // KV-R1: the wake's rewarm demand - this lane's host-backed span below live (the host runs are

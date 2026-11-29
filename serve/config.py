@@ -110,13 +110,23 @@ def split_engine_extras(extras: list[str]) -> list[str]:
 ENGINE_VALUE_FORMS = {"control-vector-layer-range": ["start", "end"]}
 
 
+# The rails switches serve defaults ON when the clock is spoken (S3-M4): an explicit `false`
+# in the file must reach the engine as its honest-off form, or kv_rails_words would re-add
+# the rail onto the very entry that refused it (KV-R2 D1: the key is present at every layer
+# that speaks it; absence is what lets the default ride).
+RAILS_SWITCH_KEYS = {"kv-keep-warm-adaptive", "kv-admit-negotiate"}
+
+
 def engine_words(key: str, value) -> list[str]:
     """The engine words for one config entry: a switch is true (the flag) or false (nothing), a string or number is
     one value, and a flag that takes several values (`ENGINE_VALUE_FORMS`) is a list of exactly that many. ValueError
-    otherwise."""
+    otherwise. The rails switches (`RAILS_SWITCH_KEYS`) are the exception a default forces: false there speaks the
+    engine's `--no-` form — silence would read as absence, and absence now arms the rail."""
     name = str(key).strip().lower().replace("_", "-").removeprefix("--")
     flag = "--" + name
     if isinstance(value, bool):
+        if not value and name in RAILS_SWITCH_KEYS:
+            return ["--no-" + name]
         return [flag] if value else []
     form = ENGINE_VALUE_FORMS.get(name)
     if form:

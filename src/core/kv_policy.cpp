@@ -82,7 +82,7 @@ uint64_t keep_window_bytes(KvKeep band, int64_t keep_cells, const KvNegLane& lan
     const uint64_t want = band == KvKeep::LiveOnly
                               ? lane.live_bytes
                               : std::min(lane.live_bytes, (uint64_t) keep_cells * lane.cell_bytes);
-    return std::min(want, lane.backed_bytes);   // cannot keep what was never backed
+    return std::min(want, lane.device_bytes);   // cannot keep what was never backed
 }
 }  // namespace
 
@@ -100,7 +100,7 @@ std::vector<KvNegKeep> kv_negotiate_keeps(uint64_t free_bytes, uint64_t reserve_
     std::sort(ordered.begin(), ordered.end(), [&](const KvNegLane& a, const KvNegLane& b) {
         const auto price = [&](const KvNegLane& x) {
             const int64_t k = conf.keep_warm_cells > INT64_MAX ? INT64_MAX : (int64_t) conf.keep_warm_cells;
-            return x.backed_bytes - keep_window_bytes(kv_keep_target(free_bytes, reserve_bytes, x.live_bytes, conf), k, x);
+            return x.device_bytes - keep_window_bytes(kv_keep_target(free_bytes, reserve_bytes, x.live_bytes, conf), k, x);
         };
         return price(a) > price(b);
     });
@@ -111,10 +111,10 @@ std::vector<KvNegKeep> kv_negotiate_keeps(uint64_t free_bytes, uint64_t reserve_
         const KvKeep band = kv_keep_target(free_now, reserve_bytes, lane.live_bytes, conf);
         const int64_t keep_cells = band == KvKeep::Nothing ? 0 : band == KvKeep::LiveOnly ? -1 : keep_cfg;
         const uint64_t win = keep_window_bytes(band, keep_cells, lane);
-        if (lane.backed_bytes <= win) continue;      // pays nothing at this band: skip (never list)
+        if (lane.device_bytes <= win) continue;  // pays nothing at this band: skip (never list)
         plan.push_back({lane.id, keep_cells, band});
-        freed_estimate += lane.backed_bytes - win;
-        free_now += lane.backed_bytes - win;         // the estimate; the moves measure the truth
+        freed_estimate += lane.device_bytes - win;
+        free_now += lane.device_bytes - win;     // the estimate; the moves measure the truth
     }
     return plan;
 }

@@ -116,6 +116,29 @@ int main() {
                   all[2].effect == "--route-tail-skip 9 drops low-ranked missed experts",
               "qwen4exp: every lossy flag, bare ones at their defaults, in the warning order");
     }
+    // KV-R2 B2 (D1): the argv truth of the keep-warm flip — the clock alone arms the LiveOnly
+    // default, an explicit switch wins both directions, and without the clock nothing changes.
+    if (const model::ModelAdapter* k = model::find_adapter("inkling2")) {
+        const auto rails_of = [](const model::ModelAdapter& a, std::vector<std::string> words) {
+            const auto o = a.make_options();
+            words.insert(words.begin(), "basalt");
+            std::vector<char*> argv;
+            for (auto& w : words) argv.push_back(w.data());
+            for (int i = 1; i < (int) argv.size(); ++i) {
+                int code = 0;
+                model::FlagArgs args((int) argv.size(), argv.data(), i);
+                if (!a.parse_flag(argv[i], args, *o, code) || code != 0) return -1;
+            }
+            (void) a.finish_flags(*o);
+            return o->kv_keep_warm_adaptive ? 1 : 0;
+        };
+        check(rails_of(*k, {}) == 0, "KV-R2: no clock leaves keep-warm-adaptive unarmed (byte-identical OFF)");
+        check(rails_of(*k, {"--kv-idle-demote-seconds", "30"}) == 1, "KV-R2: the clock alone arms keep-warm-adaptive");
+        check(rails_of(*k, {"--kv-idle-demote-seconds", "30", "--no-kv-keep-warm-adaptive"}) == 0,
+              "KV-R2: an explicit --no- survives the clock flip (the given bit guards)");
+        check(rails_of(*k, {"--kv-idle-demote-seconds", "30", "--kv-keep-warm-adaptive"}) == 1,
+              "KV-R2: the explicit positive reaches the same answer by its own road");
+    }
     // the routing flags of every mixture-of-experts model: the bare prior is the model's own; the tail skip needs the pack's
     // experts per token, so without a pack it is refused
     for (const auto& [arch, bare] : {std::pair<const char*, const char*>{"deepseek41", "0.1"}, {"hy4flash", "0.01"}}) {

@@ -94,7 +94,7 @@ uint64_t kv_host_span_below(const std::vector<std::pair<uint64_t, uint64_t>>& ho
 struct KvNegLane {                       // one idle payer, measured by the caller (bytes)
     uint64_t id;                         // the caller's lane identity, passed through
     uint64_t live_bytes;                 // what the lane has reached (kv_live_bytes)
-    uint64_t backed_bytes;               // what it still holds device-backed (kv_backed_bytes)
+    uint64_t device_bytes;               // card bytes a retire can free (kv_device_bytes; KV-R2 D2 - the payer measure)
     uint64_t cell_bytes;                 // bytes per cell (shared by a batch engine's lanes)
 };
 struct KvNegKeep {                       // one plan entry: retire lane `id` to `keep_cells`

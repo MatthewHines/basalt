@@ -123,6 +123,17 @@ int main() {
         auto pr = kv_negotiate_keeps(2ull << 30, 0, 10ull << 30, slab, z, est);
         check(pr.size() == 1 && pr[0].keep_cells == -1 && pr[0].band == KvKeep::LiveOnly,
               "M2: a room-band payer keeps the live span, the dead slab pays");
+        // KV-R2 B2 (D2): the payer measure is DEVICE bytes. A lane with no device bytes is not a
+        // payer however much it holds on host (the old device+host sum listed it as a false payer
+        // after a settle); a fresh, fully device-backed lane - host span zero - is the BEST payer,
+        // never a skip (the old sum's other inversion).
+        std::vector<KvNegLane> host_only{{5, 400 * MiB, 0, CB}};   // settled: lives entirely on host now
+        check(kv_negotiate_keeps(2 * MiB, 1ull << 30, 300 * MiB, host_only, z, est).empty() && est == 0,
+              "KV-R2 B2: a host-only lane is not a payer (nothing here to free from the card)");
+        std::vector<KvNegLane> fresh{{5, 400 * MiB, 400 * MiB, CB}};   // fully device-backed, zero host span
+        auto pf = kv_negotiate_keeps(2 * MiB, 1ull << 30, 400 * MiB, fresh, z, est);
+        check(!pf.empty() && pf[0].id == 5 && est > 0,
+              "KV-R2 B2: a device-backed-only lane IS a payer (the fresh lane pays best)");
     }
 
     // KV-R1: the need-aware donation band (pure; the serve runtime measures the spans).

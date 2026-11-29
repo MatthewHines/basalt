@@ -72,10 +72,12 @@ public:
         }
         if (a == "--kv-keep-warm-adaptive") {   // S3-M1: band the keep target on measured pressure (switch)
             o.kv_keep_warm_adaptive = true;
+            o.kv_keep_warm_adaptive_given = true;   // KV-R2 D1: explicit wins over the clock default
             return true;
         }
         if (a == "--no-kv-keep-warm-adaptive") {   // the honest off: serve defaults the rail on (S3-M4)
             o.kv_keep_warm_adaptive = false;
+            o.kv_keep_warm_adaptive_given = true;   // KV-R2 D1: explicit wins (both directions)
             return true;
         }
         if (a == "--kv-adaptive-low-mib") {   // S3-M1: below reserve + this, a retire keeps nothing
@@ -102,6 +104,12 @@ public:
     }
 
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
+        // KV-R2 (D1): the clock IS the rails posture — a model that takes it, spoken without the
+        // adaptive switch spoken at all, bands the keep-warm window (the LiveOnly default the band
+        // law already computes). An explicit switch wins both directions (the flag, or its --no-
+        // form); with no clock nothing changes — byte-identical OFF (S3 law).
+        if (o.kv_idle_demote_seconds > 0 && !o.kv_keep_warm_adaptive_given)
+            o.kv_keep_warm_adaptive = true;
         if (!o.kv.empty() && o.kv != "fp16" && o.kv != "fp8" && o.kv != "int8" && o.kv != "nvfp4") {
             basalt::log::error("basalt inkling2", "--kv %s: the attention caches are fp16 (the default), fp8, int8 or nvfp4", o.kv.c_str());
             return 2;

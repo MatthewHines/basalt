@@ -188,8 +188,13 @@ public:
     /// S3-M2: KV bytes per cell across the lane's full-visit caches (0: not reportable — negotiation skips).
     virtual uint64_t kv_cell_bytes() const { return 0; }
     /// S3-M2: bytes the lane's elastic caches still hold backed, device and host together (the I1
-    /// extent cover - 0: nothing held — nothing to hand over).
+    /// extent cover - 0: nothing held — nothing to hand over). REPORTING truth; the payer gate reads
+    /// `kv_device_bytes` (KV-R2 D2): what a retire can actually FREE from the card.
     virtual uint64_t kv_backed_bytes() const { return 0; }
+    /// KV-R2 (D2): bytes the lane's elastic caches hold DEVICE-backed - the payer's measure for
+    /// negotiation and donation (the retire frees exactly these; a lane settled to host has paid
+    /// already and holds nothing here to hand over). 0: not reportable, like the rest of the rails.
+    virtual uint64_t kv_device_bytes() const { return 0; }
     /// KV-R1: bytes the lane's elastic caches hold HOST-backed below `below_bytes` - a wake's rewarm
     /// demand (the host runs; the device holes are not charged). 0: not reportable - a model without
     /// the elastic caches answers zero, and the rails that read it stay honest (off, like the rail law).

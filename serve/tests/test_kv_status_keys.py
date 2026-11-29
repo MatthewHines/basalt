@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.engine.process import ProcessEngine
-from serve.config import kv_rails_words, rails_clock_spoken
+from serve.config import engine_words, kv_rails_words, rails_clock_spoken
 from serve.service import kv_view
 
 RAILS = {"--kv-keep-warm-adaptive", "--kv-admit-negotiate", "--no-kv-keep-warm-adaptive", "--no-kv-admit-negotiate"}
@@ -92,6 +92,30 @@ class RailsDefault(unittest.TestCase):
         words, skipped = kv_rails_words(RAILS, [*CLOCK, "--no-kv-keep-warm-adaptive"], refused=lambda flag: True)
         self.assertEqual(words, [])
         self.assertEqual(skipped, ["--kv-admit-negotiate"])
+
+
+class RailsExplicitPresence(unittest.TestCase):
+    """KV-R2 (B1, the D1 matrix): the effective adaptive flag flips true iff the clock is spoken
+    AND the key is present nowhere — so an explicit false must REACH the engine (its `--no-` form)
+    instead of vanishing into absence, where the default would arm it. The engine side of the law
+    (`finish_flags`: clock && !given -> true) is row-tested live at the boot INFO (A4)."""
+
+    def test_an_explicit_false_rails_key_speaks_its_no_form(self):
+        self.assertEqual(engine_words("kv-keep-warm-adaptive", False), ["--no-kv-keep-warm-adaptive"])
+        self.assertEqual(engine_words("kv_admit_negotiate", False), ["--no-kv-admit-negotiate"])
+        self.assertEqual(engine_words("kv-keep-warm-adaptive", True), ["--kv-keep-warm-adaptive"])
+
+    def test_a_plain_switch_keeps_the_old_words(self):
+        # byte-identical OFF for every other switch: false stays absence (no --no- word invented)
+        self.assertEqual(engine_words("some-other-switch", False), [])
+        self.assertEqual(engine_words("some-other-switch", True), ["--some-other-switch"])
+
+    def test_the_no_form_is_not_re_added_by_the_rails_law(self):
+        # the silent-false bug, end to end at this layer: false -> --no- word -> rails skip it
+        words, skipped = kv_rails_words(RAILS, [*CLOCK, "--no-kv-keep-warm-adaptive"])
+        self.assertEqual(words, ["--kv-admit-negotiate"])
+        self.assertEqual(skipped, [])
+
 
 FAKE = r'''
 import sys
