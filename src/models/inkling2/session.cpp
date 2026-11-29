@@ -2262,7 +2262,11 @@ private:
     ResidentExpertMap map_;
     int64_t lookups_ = 0;                    // decode's routed lookups so far
     int64_t live_top_ = 0;                   // S2 (R3): furthest position this session has ever reserved (cells)
+    int64_t backed_ = 0;
+    int32_t *pick_ = nullptr, *pick_h_ = nullptr, *io_h_ = nullptr;
     // the full visits' caches, each on its visit's card (elastic_card_), back their first backed_ cells from the card's KV pool
+    std::vector<std::unique_ptr<core::ElasticArray>> elastic_;
+    std::vector<int> elastic_card_;
     int32_t *pick_all_ = nullptr, *pick_all_h_ = nullptr;   // a greedy batch window's picks of every row (the leader's)
     cudaEvent_t stage_ev_[kStage] = {};
     uint64_t stage_n_ = 0;
