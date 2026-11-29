@@ -257,6 +257,15 @@ ElasticArray::~ElasticArray() {
     vmm::release_range(base_, reserved_);
 }
 
+namespace {
+// The new bytes are zero before any other stream can read them.
+bool clear_extent(void* data, uint64_t bytes, bool& idle) {
+    const cudaError_t clear = cudaMemsetAsync(data, 0, bytes, nullptr);
+    idle = cudaStreamSynchronize(nullptr) == cudaSuccess;
+    return clear == cudaSuccess && idle;
+}
+}  // namespace
+
 bool ElasticArray::open(uint64_t bytes, std::string& err, uint32_t step_granules) {
     if (bytes == 0) bytes = 1;
     if (vmm::supported()) {
@@ -347,9 +356,15 @@ bool ElasticArray::ensure(uint64_t bytes, uint64_t keep_free, std::string& err) 
             emit_ledger("ensure", true, "map", moved, free_b);
             return false;
         }
-        cudaMemset(base_ + at, 0, n);
         extents_[at] = {at, n, h, false, ExtentState::S0, 0, 0};
         backed_ = at + n;
+        bool idle = false;   // upstream's clear discipline: the bytes are zero before any other stream can read them
+        if (!clear_extent(base_ + at, n, idle)) {
+            unusable_ = true;   // the bytes are mapped and stay backed, but their state is not confirmed
+            err = "the array's new backing could not be zeroed";
+            emit_ledger("ensure", true, "clear", moved, free_b);
+            return false;
+        }
         at = backed_;
         ++moved;
         if (host_start_ != kNoHost && at >= host_start_) break;
