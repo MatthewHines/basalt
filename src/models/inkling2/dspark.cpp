@@ -927,7 +927,7 @@ void DsparkHook::count_backed() {
 }
 
 uint64_t DsparkHook::grow_bytes(int64_t target, int64_t positions) const {
-    if (df2_) return df2_->grow_bytes(positions);
+    if (df2_) return df2_->grow_bytes(exact_target_ ? target : positions);   // KV-R3 (D4)
     positions = target;
     uint64_t n = 0;
     const uint64_t cells = (uint64_t) std::min(full_cells(context_), full_cells(positions));
@@ -936,7 +936,7 @@ uint64_t DsparkHook::grow_bytes(int64_t target, int64_t positions) const {
 }
 
 bool DsparkHook::ensure(int64_t target, int64_t positions, std::string& err) {
-    if (df2_) return df2_->ensure(positions, err);
+    if (df2_) return df2_->ensure(exact_target_ ? target : positions, err);   // KV-R3 (D4)
     positions = target;
     if (full_.empty() || full_cells(positions) <= backed_cells_) return true;
     const uint64_t cells = (uint64_t) std::min(full_cells(context_), full_cells(positions));

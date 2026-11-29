@@ -197,6 +197,9 @@ public:
     /// trim gives back what lies past them.
     uint64_t grow_bytes(int64_t target, int64_t positions) const;
     bool ensure(int64_t target, int64_t positions, std::string& err);
+    /// KV-R3 (D4): under --kv-rewarm-exact the df2 pooled caches grow off the granule TARGET (mirroring
+    /// the non-df2 branch) instead of raw positions. Off by default: raw positions, byte-identical.
+    void set_exact_target(bool on) { exact_target_ = on; }
     void trim(int64_t positions);
     int64_t backed_cells() const;
     bool usable() const;
@@ -231,6 +234,7 @@ private:
     std::vector<uint64_t> full_cell_;       ///< the bytes a cell takes in each of full_'s arrays
     bool int8_ = false;
     int64_t backed_cells_ = 0;              ///< cells every full layer's cache backs
+    bool exact_target_ = false;             // KV-R3 (D4): df2 growth rides the granule target
     std::vector<int> slot_;                 ///< by visit
     int tap_rows_ = 0;
     int64_t context_ = 0;

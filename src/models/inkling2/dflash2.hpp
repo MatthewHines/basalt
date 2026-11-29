@@ -15,6 +15,7 @@
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/elastic_array.hpp"
+#include "basalt/models/inkling2/kv_span.hpp"   // KV-R3: ring_cells_for rides the B2' formula
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/model/adapter.hpp"
@@ -148,7 +149,7 @@ private:
     std::vector<Cache> cache_;
     std::vector<std::unique_ptr<basalt::core::ElasticArray>> rings_;   // each layer's keys, then its values
     int64_t ring_ = 0, cells_ = 0;   // a ring's cells; the cells every ring backs
-    int64_t ring_cells_for(int64_t positions) const { return std::min<int64_t>(ring_, positions + kDf2Block); }
+    int64_t ring_cells_for(int64_t positions) const { return df2_ring_cells(ring_, positions, kDf2Block); }   // KV-R3: the B2' law, lifted to kv_span.hpp
     void count_cells();
     std::vector<int> slot_;
     int tap_rows_ = 0;

@@ -120,6 +120,8 @@ public:
     bool elastic() const { return elastic_; }
     /// The cells of K/V each attention layer keeps in VRAM (--kv-resident, per session; 0: all on the card).
     int64_t kv_resident() const { return kv_res_; }
+    /// --kv-rewarm-exact (KV-R3): a wake's rewarm span is the exact live span (margin 0; grid only).
+    bool kv_rewarm_exact() const { return kv_rewarm_exact_; }
     /// Whether the RAM experts come back to the card as copies while it has room beyond its spare: any spill the context
     /// made (not --expert-cache), static or elastic.
     bool copies() const { return has_spill_ && flags_.expert_cache <= 0; }
@@ -305,6 +307,7 @@ private:
     bool lent_ = false;
     bool wedged_ = false;
     int64_t kv_res_ = 0;   // --kv-resident cells per attention layer (0: all on the card)
+    bool kv_rewarm_exact_ = false;   // --kv-rewarm-exact (KV-R3): exact-span wake rewarm
     int64_t kv_idle_s_ = 0;         // --kv-idle-demote-seconds (S2; 0: retire policy off)
     int64_t kv_keep_warm_ = 8192;   // --kv-keep-warm-cells (S2: newest cells kept device-backed through a retire)
     std::vector<std::pair<int32_t, int32_t>> spill_order_;

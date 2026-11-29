@@ -2073,7 +2073,7 @@ def kv_view(info: dict) -> dict | None:
     a band changes only at a settle point, so what is here is settled truth). A room band reports kept -1:
     the live-span law, whose cell count is the lane's own live size."""
     rails = {k[len("kv_rails_"):]: info[k] for k in ("kv_rails_adaptive", "kv_rails_negotiate", "kv_rails_low_mib",
-                                                     "kv_rails_donate")
+                                                     "kv_rails_donate", "kv_rails_rewarm_exact")
              if k in info}
     lanes = []
     for i in range(len(info)):
