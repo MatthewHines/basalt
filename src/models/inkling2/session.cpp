@@ -368,6 +368,12 @@ public:
         const int64_t E = g_.n_embd;
         const int call_rows = call_rows_of(m_);
         const int64_t ctx = m_.context();
+        auto probe = [&](const char* what) {   // boot accounting (11-29 p3 debug): what each block really costs the card
+            cudaSetDevice(m_.device());
+            size_t f = 0, t = 0;
+            cudaMemGetInfo(&f, &t);
+            basalt::log::info("basalt inkling2", "init probe %s: %zu MiB free on the card", what, f >> 20);
+        };
         {
             auto align256 = [](size_t b) { return (std::max<size_t>(b, 16) + 255) & ~(size_t) 255; };
             size_t need[2] = {0, 0};
@@ -401,6 +407,7 @@ public:
             }
             cudaSetDevice(m_.device());
         }
+        probe("own slabs");
         int max_slot = 0;
         for (const Visit& v : g_.visits) max_slot = std::max(max_slot, v.slot);
         vc_.assign((size_t) max_slot + 1, VisitCache{});
@@ -434,6 +441,7 @@ public:
             c.a_ring = f((int64_t) kConvRing * E);
             c.m_ring = f((int64_t) kConvRing * E);
         }
+        probe("visit caches");
         if (Lane& k = lane_[1]; k.stream) {   // the second card's running counts
             cudaSetDevice(k.device);
             k.ex_tally = (uint32_t*) alloc((size_t) expert_pairs() * 4, ok);
@@ -473,7 +481,9 @@ public:
         for (cudaEvent_t& e : stage_ev_)
             if (ok && cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) ok = false;
         arena_rem_[0] = arena_rem_[1] = 0;
+        probe("counts & pinned");
         if (!ok) {
+            probe("FAILED init (before the error line)");
             if (err.empty()) {
                 size_t free_b = 0, total_b = 0;
                 cudaMemGetInfo(&free_b, &total_b);   // what CUDA itself sees (the reserve, if held, is out of this)
@@ -492,6 +502,7 @@ public:
             if (!sh_->init(m_, stream_, (int) pulls, err)) return false;
             m_.shared() = sh_;
         }
+        probe("shared arena");
         static_cast<Scratch&>(*this) = sh_->x;
         lane_[0] = Lane{m_.device(), &sh_->x, stream_, ra_st_, pf_st_, ra_ev_, ra_join_, gs_ev_, pf_ev_, pf_join_, hand0_, ex_tally_,
                         rec_blobs_, rec_n_};
@@ -521,10 +532,12 @@ public:
                           m_.cache_int8(), err))
             return false;
         dspark_.set_exact_target(m_.kv_rewarm_exact());   // KV-R3 (D4): df2's rings grow off the grid target under the same switch
+        probe("drafter hook");
         count_backed();
         // the caches backed at start: with the pool a grow step of each (a short conversation's admission maps nothing, and
         // a trim keeps it), without it the whole context, held
         if (!ensure_positions(m_.flags().kv_pool ? 1 : m_.context(), err)) return false;
+        probe("start backing");
         if (heat_tally_) sh_->heat_sessions.push_back(this);
         return true;
     }
