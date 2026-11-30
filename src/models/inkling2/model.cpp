@@ -641,11 +641,21 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
             basalt::log::info("basalt inkling2", "K/V streaming: %lld of %lld cells per layer in VRAM, %.2f GiB in page-locked RAM per slot (the drafter's caches stay on the card)",
                               (long long) kv_res_, (long long) want, (double) session_host_bytes(g, want, fp8_, int8_, kv_res_) / (double) kGiB);
         ctx_ = want;
-        // what the sessions after the first still need beside the pool: their own buffers, their caches' start
-        // backing, the card's reserve and the late-load room. The pool rebases to the free that is left once
-        // the first session's shared arena (which scales with the call rows, the estimate does not) has landed.
+        // what the sessions after the first still need beside the pool: their own rings and scratch, plus the START
+        // BACKING of their caches — kElasticKvBase cells per elastic array at the true per-position price (measured
+        // 11-29: 4.0 GiB a slot at this shape; the pool's step price under-booked it ~6x, and the boot died believing
+        // the small number). No spare here: the card's reserve is admission-time headroom, and a boot beside it is
+        // proven to run — booking it here would refuse shapes that boot and serve fine.
+        uint64_t elastic_slots = 0;
+        for (const Visit& v : g.visits)
+            if (!g.swa[(size_t) v.layer]) elastic_slots += 2;   // the arrays: K and V of every full-attention slot
+        const uint64_t per_pos_true = elastic_slots * (uint64_t) kKvHeads * kv_cache_row_bytes(fp8_, int8_);
+        // elastic slots back kElasticKvBase cells at start; NON-elastic ones hold their FULL context on the card as
+        // raw cudaMalloc — physical bytes the virtual pool budget never covered (measured 11-29: 4.0 GiB a slot at
+        // ctx 262144, every boot, the death of every 3-slot plan that thought the pool and the caches were one purse)
+        const uint64_t slot_backing = per_pos_true * (elastic_ ? core::kElasticKvBase : (uint64_t) ctx_);
         rebase_need_ = n_sess > 1
-            ? (uint64_t) (n_sess - 1) * (own_on(0) + one_on(0, std::min(want, core::kElasticKvBase), gran)) + spare + kLateRoom
+            ? (uint64_t) (n_sess - 1) * (own_on(0) + slot_backing) + kLateRoom
             : 0;
         }
         // the sampler's list for a request without a top-k limit (top_k 0 or above 64), counted in the first card's shared
