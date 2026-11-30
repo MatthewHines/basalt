@@ -108,6 +108,14 @@ public:
             o.kv_rewarm_exact = false;
             return true;
         }
+        if (a == "--kv-overflow") {   // KV-R4: ships ON — a context the card cannot hold streams its tail from system RAM
+            o.kv_overflow = true;
+            return true;
+        }
+        if (a == "--no-kv-overflow") {   // the explicit off: a context the card cannot hold is refused, as before
+            o.kv_overflow = false;
+            return true;
+        }
         return dspark_parse_flag(a, args, o);   // DSPARK HOOK
     }
 

@@ -465,6 +465,7 @@ int run_session_model(basalt::program::CommonOptions& o, const basalt::model::Mo
         lreq.kv_admit_negotiate = o.kv_admit_negotiate;
         lreq.kv_retire_donate = o.kv_retire_donate;
         lreq.kv_rewarm_exact = o.kv_rewarm_exact;   // KV-R3 (D1)
+        lreq.kv_overflow = o.kv_overflow;           // KV-R4 (KV overflow to system RAM)
         lreq.diag_rows = o.diag_rows;
         const basalt::model::Result r = adapter->start(lreq, started);
         if (!r.ok() || started.sessions.empty()) return fatal_start_error(r.message);

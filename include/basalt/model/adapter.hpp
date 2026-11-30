@@ -119,6 +119,7 @@ struct LoadRequest {
     bool kv_admit_negotiate = false;     ///< --kv-admit-negotiate: idle lanes fund a waking lane's declared growth before the expert cache does (S3-M2)
     bool kv_retire_donate = false;       ///< --kv-retire-donate: a live sibling's unfunded host span pre-prices a retire (KV-R1)
     bool kv_rewarm_exact = false;        ///< --kv-rewarm-exact: rewarm spans max(pos_hi, live_top_), grid ceiling only (KV-R3)
+    bool kv_overflow = true;             ///< --kv-overflow: KV that does not fit the card's room streams from system RAM (KV-R4); off refuses the shape
     int diag_rows = 0;                ///< diagnostic: rows of one forward call of a prompt (0: the model's own chunk)
     bool diag_mtp_drafter = false;    ///< diagnostic: a dense pack's MTP layer drafts even where it also has a block drafter
 };

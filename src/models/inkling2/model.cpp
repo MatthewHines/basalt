@@ -470,17 +470,22 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         if (!core::vmm::supported()) return fail("the KV pool needs virtual memory management, which this card does not offer");
         const uint64_t gran = core::vmm::granularity();
         // DSPARK HOOK: a session's drafter beside its own buffers, its full layers' cells in the main card's pool
-        const auto own_on = [&](int c) { return session_bytes(g, want, fp8_, int8_, nvfp4_, cut_, c) + (c == 0 && dspark_ ? dspark_session_bytes(pack_) : 0); };
+        // An elastic session's caches are pool-backed (their start backing rides in the pool's price), so its OWN bytes
+        // are the rings and scratch; a NON-elastic slot's raw cudaMalloc caches are full-context PHYSICAL bytes.
+        const auto own_on = [&](int c) { return session_bytes(g, elastic_ ? 0 : want, fp8_, int8_, nvfp4_, cut_, c) + (c == 0 && dspark_ ? dspark_session_bytes(pack_) : 0); };
         // a pool of `positions` positions of one session (its granules rounded as `round` says)
         const auto one_on = [&](int c, int64_t positions, uint64_t round) {
             return pool_bytes(g, positions, fp8_, int8_, nvfp4_, round, cut_, c) + (c == 0 && dspark_ ? dspark_pool_bytes(pack_, positions, round, int8_) : 0);
         };
-        // the least pool: one session at the whole context or every session at its first granule, whichever is more (the pool
-        // takes what is left after the experts, and the card's idle room holds expert copies that give way as caches grow; a
-        // conversation beyond the pool waits for room or is refused); with --kv-pool off every session holds the whole context
+        // the least pool: priced against the positions that STAY on the card — an elastic session's tail streams from
+        // the host and the pool never maps those bytes. (With --kv-pool off every session holds its resident span;
+        // on, the pool takes what is left after the experts (one full resident conversation or every session's first
+        // granule, whichever is more); a conversation beyond the pool waits for room or is refused. Positions other
+        // than the boot context (the fit below) price their own span.)
         const auto pool_at = [&](int c, int64_t positions) {
-            return req.kv_pool ? std::max(one_on(c, positions, gran), (uint64_t) n_sess * one_on(c, 1, gran))
-                               : (uint64_t) n_sess * one_on(c, positions, gran);
+            const int64_t res_pos = kv_res_ > 0 ? std::min<int64_t>(kv_res_, positions) : positions;
+            return req.kv_pool ? std::max(one_on(c, res_pos, gran), (uint64_t) n_sess * one_on(c, 1, gran))
+                               : (uint64_t) n_sess * one_on(c, res_pos, gran);
         };
         const auto pool_on = [&](int c) { return pool_at(c, want); };
         // a position's bytes in card c's pool, granules aside
@@ -614,7 +619,25 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         }
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
-        if (req.expert_cache <= 0 && kv_res_ == 0) {
+        // the caches' true per-position price (measured 11-29), computed ONCE for the gate below and the rebase
+        // after it — the admission decision and the boot bill must be the same number or the gate lies.
+        uint64_t elastic_slots = 0;
+        for (const Visit& v : g.visits)
+            if (!g.swa[(size_t) v.layer]) elastic_slots += 2;   // the arrays: K and V of every full-attention slot
+        const uint64_t per_pos_true = elastic_slots * (uint64_t) kKvHeads * kv_cache_row_bytes(fp8_, int8_);
+        // the START physical ask of the sessions after the first: every slot BACKS its span at creation — raw
+        // full-context caches when non-elastic, kv_res_ cells pool-mapped when elastic (session.cpp's base_cells),
+        // plus the late room. rebase_need_ below bills exactly this; the gate tests the room against it.
+        const auto rebase_price = [&](int64_t backed) {
+            return n_sess > 1 ? (uint64_t) (n_sess - 1) * (own_on(0) +
+                                  per_pos_true * (uint64_t) std::min<int64_t>(backed, want)) + kLateRoom
+                              : 0;
+        };
+        // The OVERFLOW decision (KV-R4, ordered by Matt 11-29: "let KV overflow to system"): the room the experts
+        // leave on the card is KV's room. A context that does not fit that room does not refuse the boot — it keeps
+        // the --max-context promise and streams the tail that doesn't fit from system RAM (the elastic machinery
+        // --kv-resident already runs). --no-kv-overflow restores refusing.
+        if (kv_res_ == 0 && req.kv_overflow) {
             size_t free_b = 0, total_b = 0;
             cudaMemGetInfo(&free_b, &total_b);
             std::vector<uint64_t> stride;
@@ -642,27 +665,34 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
             const uint64_t base_cost = (session_device_bytes(g, 0, fp8_, int8_, 0) +
                                         (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess;
             if (spare + base_cost + plan_margin >= room)
-                return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session even with no KV: --max-context " + std::to_string(want) + " does not fit, free " + std::to_string(free_b >> 20) + " MiB");
+                return fail("inkling2: no room for a session even with no KV after the experts (the whole tables would be " + std::to_string(full_e >> 20) + " MiB): free " + std::to_string(free_b >> 20) + " MiB, --max-context " + std::to_string(want) + " does not fit");
             const uint64_t shared0 = shared_bytes(g, dspark_ != nullptr, true);   // the scratch every slot shares, charged once
-            const uint64_t want_full = (session_device_bytes(g, want, fp8_, int8_, 0) +
-                                        (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess + shared0 + spare;
+            // full-residency cost = EXACTLY what boot bills: the pool's kept + least, plus the rebase ask of the
+            // sessions after the first. Pricing it any cheaper (the pool's virtual least alone) passed p3 here and
+            // let the measured rebase refuse it (11-30) — admission and boot now read the same number.
+            const uint64_t want_full = own_on(0) * (uint64_t) n_sess + pool_on(0) + shared0 + spare +
+                                       batch_graphs_bytes(n_sess) + rebase_price(want);
             if (want_full + plan_margin > room) {
-                int global = 0;
-                for (const Visit& v : g.visits)
-                    if (!g.swa[(size_t) v.layer]) global += 1;
-                const uint64_t per_pos = (uint64_t) global * 2ull * kKvHeads * kv_cache_row_bytes(fp8_, int8_);
-                const uint64_t budget = room > spare + shared0 + plan_margin ? room - spare - shared0 - plan_margin : 0;
-                if (budget <= base_cost)
-                    return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session's rings and scratch; free " + std::to_string(budget >> 20) + " MiB");
-                const int64_t fit = (int64_t) ((budget - base_cost) / per_pos);
-                if (fit < 1024)
-                    return fail("inkling2: all experts leave ~" + std::to_string(fit) + " cells of KV a session (need 1,024 minimum); free " + std::to_string(free_b >> 20) + " MiB, the tables take " + std::to_string((full_e + spare) >> 20) + " MiB");
-                kv_res_ = fit < want ? fit : 0;
+                // the overflow span pays for EVERY slot at creation (backed cells are mapped at session build,
+                // not lazily): fit is what all n slots can back together at the pool's own per-position rate
+                const uint64_t per_pos = per_on(0);
+                const uint64_t overhead = spare + shared0 + batch_graphs_bytes(n_sess) + plan_margin + kLateRoom;
+                const uint64_t budget = room > overhead + base_cost ? room - overhead - base_cost : 0;
+                const int64_t fit = (int64_t) (budget / ((uint64_t) n_sess * per_pos));
+                if (fit < core::kElasticKvBase)
+                    return fail("inkling2: KV overflow leaves ~" + std::to_string(fit) + " cells of KV a session (need " + std::to_string(core::kElasticKvBase) + ", the elastic start, minimum); free " + std::to_string(free_b >> 20) + " MiB after everything else");
+                // overflow mode always: fit >= want does NOT mean raw residency — raw mode charges every slot its
+                // full cache PHYSICALLY (3 slots x 4.0 GiB refused p3), while elastic full-context mode shares one
+                // lazy pool the S3 rails gate. The tail is simply zero at fit >= want.
+                kv_res_ = fit < want ? fit : want;
                 if (kv_res_ > 0) {
                     elastic_ = true;
-                    basalt::log::info("basalt inkling2", "all experts resident: card holds %lld of %lld cells of --max-context %lld per slot; the tail streams to RAM",
+                    basalt::log::info("basalt inkling2", "KV overflow to system: card holds %lld of %lld cells of --max-context %lld per slot; the tail streams from RAM",
                                       (long long) kv_res_, (long long) want, (long long) want);
                 }
+            } else {
+                basalt::log::info("basalt inkling2", "KV stays fully resident: %.2f GiB of room beside the experts covers %d slots at full context (%.2f GiB asked, elastic=%d)",
+                                  (double) room / (double) kGiB, n_sess, (double) want_full / (double) kGiB, elastic_ ? 1 : 0);
             }
         }
         // The dense weights ride the same queued reads as the experts but land AFTER this measurement (the layer loop
@@ -679,18 +709,11 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         // BACKING of their caches — kElasticKvBase cells per elastic array at the true per-position price (measured
         // 11-29: 4.0 GiB a slot at this shape; the pool's step price under-booked it ~6x, and the boot died believing
         // the small number). No spare here: the card's reserve is admission-time headroom, and a boot beside it is
-        // proven to run — booking it here would refuse shapes that boot and serve fine.
-        uint64_t elastic_slots = 0;
-        for (const Visit& v : g.visits)
-            if (!g.swa[(size_t) v.layer]) elastic_slots += 2;   // the arrays: K and V of every full-attention slot
-        const uint64_t per_pos_true = elastic_slots * (uint64_t) kKvHeads * kv_cache_row_bytes(fp8_, int8_);
-        // elastic slots back kElasticKvBase cells at start; NON-elastic ones hold their FULL context on the card as
-        // raw cudaMalloc — physical bytes the virtual pool budget never covered (measured 11-29: 4.0 GiB a slot at
-        // ctx 262144, every boot, the death of every 3-slot plan that thought the pool and the caches were one purse)
-        const uint64_t slot_backing = per_pos_true * (elastic_ ? core::kElasticKvBase : (uint64_t) ctx_);
-        rebase_need_ = n_sess > 1
-            ? (uint64_t) (n_sess - 1) * (own_on(0) + slot_backing) + kLateRoom
-            : 0;
+        // proven to run — booking it here would refuse shapes that boot and serve fine. The gate above already
+        // priced this same expression (rebase_price) — admission and boot read one number.
+        rebase_need_ = n_sess > 1 ? (uint64_t) (n_sess - 1) * (own_on(0) +
+                              per_pos_true * (uint64_t) (elastic_ ? std::min<int64_t>(kv_res_, ctx_) : ctx_)) + kLateRoom
+                                  : 0;
         }
         // the sampler's list for a request without a top-k limit (top_k 0 or above 64), counted in the first card's shared
         // bytes: made now, so no request allocates it beside a full pool
