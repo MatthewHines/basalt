@@ -602,22 +602,28 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
             }
             for (size_t li = 0; li < layers_.size(); ++li) full_e += stride[li] * (uint64_t) g.n_expert;
             full_e += extra;
-            if (full_e + spare >= free_b)
+            // The tables ALREADY landed above — free_b has them subtracted. Charging full_e against free_b again
+            // (the 11-30 solo bug) refused "no room for a session even with no KV" on an EMPTY card with ~12 GiB
+            // free after the tables, and that bogus refusal ran BEFORE the streaming fallback below — the shape's
+            // only fitting mode. Room here charges only what the landing still OWES: the queued dense reads.
+            // (the same margin the spill plan keeps: the driver's rounding on the per-layer allocations lands
+            // after the plan; without it the check below rejects a plan this block made — an exact fit is a
+            // coin flip, not a fit)
+            const uint64_t plan_margin = 128 * kMiB;
+            const uint64_t room = free_b > dense ? free_b - dense : 0;   // the drafter's bytes were malloced at plan; the dense reads are queued
+            const uint64_t base_cost = (session_device_bytes(g, 0, fp8_, int8_, 0) +
+                                        (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess;
+            if (spare + base_cost + plan_margin >= room)
                 return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session even with no KV: --max-context " + std::to_string(want) + " does not fit, free " + std::to_string(free_b >> 20) + " MiB");
             const uint64_t shared0 = shared_bytes(g, dspark_ != nullptr, true);   // the scratch every slot shares, charged once
-            const uint64_t want_full = full_e + (session_device_bytes(g, want, fp8_, int8_, 0) +
-                                                 (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess + shared0 + spare;
-            // the same margin the spill plan keeps: the driver's rounding on the per-layer allocations lands after the plan.
-            // Without it the check below rejects a plan this block made — an exact fit is a coin flip, not a fit.
-            const uint64_t plan_margin = 128 * kMiB;
-            if (want_full + plan_margin > free_b) {
+            const uint64_t want_full = (session_device_bytes(g, want, fp8_, int8_, 0) +
+                                        (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess + shared0 + spare;
+            if (want_full + plan_margin > room) {
                 int global = 0;
                 for (const Visit& v : g.visits)
                     if (!g.swa[(size_t) v.layer]) global += 1;
                 const uint64_t per_pos = (uint64_t) global * 2ull * kKvHeads * kv_cache_row_bytes(fp8_, int8_);
-                const uint64_t budget = free_b - spare - shared0 - full_e - plan_margin;
-                const uint64_t base_cost = (session_device_bytes(g, 0, fp8_, int8_, 0) +
-                                            (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess;
+                const uint64_t budget = room > spare + shared0 + plan_margin ? room - spare - shared0 - plan_margin : 0;
                 if (budget <= base_cost)
                     return fail("inkling2: the full expert tables (" + std::to_string(full_e >> 20) + " MiB) leave no room for a session's rings and scratch; free " + std::to_string(budget >> 20) + " MiB");
                 const int64_t fit = (int64_t) ((budget - base_cost) / per_pos);
