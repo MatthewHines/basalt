@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from serve.config import CONFIG_VERSION, MODEL_OPTIONS, build_parser, model_settings  # noqa: E402
 from serve.engine.errors import GpuBusy  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.frontend import ChatTemplate  # noqa: E402
@@ -88,6 +89,24 @@ class WindowHold(unittest.TestCase):
             self.svc.load()                              # early return, before the gate
         finally:
             engine.alive = lambda: False
+
+
+class ConfWiring(unittest.TestCase):
+    """The seam E2E caught (v2, 11-30): a parsed conf key that never reaches the Service field is a
+    silent no-op gate. This renders the key the way the live primary conf carries it and asserts the
+    parsed namespace — the one cheap test that spans config -> args (server.py copies it verbatim)."""
+
+    def test_conf_entry_renders_the_arg(self):
+        import json, tempfile
+        self.assertIn("window-hold-marker", MODEL_OPTIONS)     # the loader accepts it in a model entry
+        d = tempfile.mkdtemp()
+        p = Path(d) / "c.json"
+        p.write_text(json.dumps({"version": CONFIG_VERSION,
+                                 "models": [{"model": "m.basalt",
+                                             "window-hold-marker": "/window-gate/background-review-defer"}]}))
+        first = model_settings(build_parser(), ["--config", str(p)])[0]
+        ns = first[0] if isinstance(first, tuple) else first     # one entry per model; tuple form carries the words
+        self.assertEqual(ns.window_hold_marker, "/window-gate/background-review-defer")
 
 
 if __name__ == "__main__":
