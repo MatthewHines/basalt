@@ -175,6 +175,15 @@ class Service:
         self.idle_unload_s = 0
         self.idle_sleep_s = 0
         self.min_free_vram_mib = 0
+        # LOCAL patch (window admission, MatthewHines 11-30; KEEP ON REBASE): path to the swarm-
+        # window marker (first token = deadline epoch, like the Hermes harness's _swarm_window_hold).
+        # While live, a generation request may NOT auto-load this model: the plan-once law would pin
+        # a crowd-sized cache plan for the engine's whole life (the window's guest owns the card).
+        # It gets a 503 + Retry-After instead (the GpuBusy shape). The /load endpoint is explicit:
+        # exempt, but loud and flagged. Unset (the guest, every other deployment) = this whole
+        # feature is dead code.
+        self.window_hold_path = ""
+        self.window_load_note = None                   # last forced/explicit load under a live window (see v1_status)
         self.before_load = None
         self.vram_reserve = None                         # last POST /v1/vram reserve (None: the start's)
         self.reasoning_budget_tokens = 0                 # default thinking budget (0: none)
@@ -320,7 +329,7 @@ class Service:
         def run():
             self.booting = True
             try:
-                self.load()
+                self.load(explicit=True)                  # a boot is an operator act: admit, but flag it
             except (EngineDied, GpuBusy):
                 pass                                    # kept in boot_error by ensure_loaded
             finally:
@@ -574,19 +583,50 @@ class Service:
             return None
         return grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
 
-    def load(self):
-        """Start the engine if unloaded (POST /load and every generation request); may raise GpuBusy."""
+    def load(self, explicit=False):
+        """Start the engine if unloaded (POST /load and every generation request); may raise GpuBusy.
+        Window admission (local patch, 11-30): while the swarm-window marker is live only an
+        EXPLICIT load (the endpoint — this window's closer, a boot, an operator) may plan weights
+        onto the card; a generation request gets 503 + Retry-After so its arrival cannot pin a
+        crowd-sized plan (plan-once). An explicit load under a live window is loud and flagged."""
         # keeps the idle thread from unloading before this request starts
         self.last_request_at = time.time()
         if not self.external_sleep and self.loaded() and not self._vision_down() and getattr(self.engine, "asleep", False) is not True:
             return
+        if self.window_hold_path:
+            hold = self._window_hold_remaining()
+            if hold:
+                held = vram.holders([int(getattr(self, "gpu_index", 0) or 0)])
+                tail = f"; held by {held}" if held else ""
+                if explicit:
+                    print(f"[server] WARNING: loading under a live swarm window ({hold:.0f} s left{tail}) "
+                          "— the cache plan made now may be crowd-sized", flush=True)
+                    with self.status_lock:
+                        self.window_load_note = {"at": int(time.time()), "holders": held or None}
+                else:
+                    raise GpuBusy(f"a swarm window holds the GPU (~{hold:.0f} s left{tail}): this model "
+                                  "stays unloaded until it closes - retry then, or POST /load to load anyway")
+            elif self.window_load_note is not None:
+                with self.status_lock:
+                    self.window_load_note = None       # a clean auto-load is the flag's all-clear
         with self.fifo:
             self.ensure_loaded()
+
+    def _window_hold_remaining(self) -> float:
+        """Seconds until the swarm-window marker's deadline while it is live, else 0. Unreadable,
+        malformed or expired reads as 0 (no hold): fail-open like the Hermes harness's twin, a
+        broken marker must never wedge this engine unloaded."""
+        try:
+            with open(self.window_hold_path) as f:
+                deadline = int(f.read().split()[0])
+        except (OSError, ValueError, IndexError):
+            return 0.0
+        return max(0.0, deadline - time.time())
 
     def wait_load(self):
         """Hold the caller until a running load or wake ends, on the same fifo as a request; raises the load's error."""
         if self.loading:
-            self.load()
+            self.load(explicit=True)      # a waiter waits; admission was decided when its request arrived
 
     def swap_out(self):
         """End the engine for another model's turn: no request runs (the router drained them). A sleeping engine gets
@@ -1104,6 +1144,7 @@ class Service:
         images = self.vision is not None
         return {
             "service": "basalt", "model": self.model,
+            "window_load": self.window_load_note,  # local patch: last explicit load under a live swarm window (null = never/none since)
             "loaded": self.loaded(), "loading": self.loading, "load": self.load_progress(), "asleep": getattr(self.engine, "asleep", False) is True,
             "auto_load": hasattr(self.engine, "restart") and not self.external_sleep,
             "external_sleep": self.external_sleep,

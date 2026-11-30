@@ -617,7 +617,7 @@ def make_handler(target: Service | Router):
                 self.svc = router.shown()
                 try:
                     self._take_turn()
-                    self.svc.load()
+                    self.svc.load(explicit=True)      # the endpoint is the closer's/operator's act
                     self._json(200, {"status": "loaded"})
                 except (GpuBusy, EngineDied) as e:
                     self._json(503, {"error": {"type": "server_error", "message": str(e)}})
@@ -655,7 +655,7 @@ def make_handler(target: Service | Router):
                             raise ModelBusy("a request is running or queued")
                     elif target.loading:                 # a load in progress: wait for it like any request
                         self._take_turn()
-                        target.load()
+                        target.load(explicit=True)       # /v1/load is explicit by definition
                         result = "loaded"
                     else:
                         self._take_turn()                # another model's turn: this load waits for it
