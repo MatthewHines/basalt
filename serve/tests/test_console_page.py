@@ -236,6 +236,52 @@ class LoadControls(unittest.TestCase):
         self.assertTrue(o["loadCleared"])                                # loading: the load bar takes over
         self.assertEqual(o["posts"], ["v1/unload", "v1/unload", "v1/load"])
 
+    def test_single_model_toggle(self):
+        """One engine, one button: Load (also asleep/failed/loading) and Unload, with the busy rules preserved."""
+        script = HARNESS.split("const input =")[0] + r"""
+const posts = [];
+let answer = null;
+ctx.fetch = (path, opts) => {
+  if (!opts || opts.method !== "POST") return new Promise(() => {});
+  posts.push(path); return new Promise(res => { answer = res; });
+};
+vm.runInNewContext(fs.readFileSync(process.argv[2], "utf8") + `
+  const one = (v, asleep) => [{ id: "A", status: { value: v }, asleep: !!asleep }];
+  const idle = { state: "idle", queued: 0 };
+  const settleAll = async () => { for (let i = 0; i < 20; i++) await null; };
+  globalThis.run = async (answer, posts) => {
+    const out = {};
+    out.unloaded = unloadView(one("unloaded"), idle);
+    out.failed = unloadView(one("failed"), idle);
+    out.asleep = unloadView(one("loaded", true), idle);
+    out.loading = unloadView(one("loading"), idle);
+    out.loaded = unloadView(one("loaded"), idle);
+    out.busy = unloadView(one("loaded"), { state: "generating", queued: 0 });
+    control("v1/load", "A"); out.pendingLoad = unloadView(one("unloaded"), idle);
+    answer()({ ok: true, json: async () => ({}) }); await settleAll();
+    settle(one("loading"), true); out.cleared = !pending;
+    out.posts = posts.slice();
+    return out;
+  };`, ctx);
+ctx.run(() => answer, posts).then(o => process.stdout.write(JSON.stringify(o)));
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as f:
+            f.write(script)
+        self.addCleanup(os.unlink, f.name)
+        r = subprocess.run([NODE, f.name, str(ROOT / "serve" / "web" / "app.js")], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        o = json.loads(r.stdout)
+        for key, title in (("unloaded", "Load A now"), ("failed", "Retry loading A"), ("asleep", "Wake A now")):
+            self.assertEqual((o[key]["hidden"], o[key]["path"], o[key]["label"], o[key]["disabled"]),
+                             (False, "v1/load", "Load", False), key)
+            self.assertEqual(o[key]["title"], title, key)
+        self.assertEqual((o["loading"]["path"], o["loading"]["label"], o["loading"]["disabled"]), ("v1/load", "Loading…", True))
+        self.assertEqual((o["loaded"]["path"], o["loaded"]["label"], o["loaded"]["disabled"]), ("v1/unload", "Unload", False))
+        self.assertTrue(o["busy"]["disabled"])                           # a running request disables the Unload side
+        self.assertEqual((o["pendingLoad"]["label"], o["pendingLoad"]["disabled"]), ("Loading…", True))
+        self.assertTrue(o["cleared"])                                    # the models list settles the in-flight load
+        self.assertEqual(o["posts"], ["v1/load"])
+
     def test_asleep_and_parked_models(self):
         script = r"""
 const fs = require("fs"), vm = require("vm"), { TextDecoder } = require("util");

@@ -672,6 +672,20 @@ function settle(models, fresh) {
   if ((pending.path === "v1/unload" ? v !== "loaded" : v === "loading" || (v === "loaded" && !m.asleep)) || (fresh && pending.ok)) pending = null;
 }
 function unloadView(models, live) {
+  // one engine, one button: the same control says Load when nothing is on the card (or it is asleep)
+  // and Unload when it is; the multi-model case keeps the picker rows for per-model loads (the word
+  // beside each name) and this button only for Unload, as before.
+  if (models.length === 1) {
+    const m = models[0], v = m.status.value;
+    if (v === "loaded" && !m.asleep) {
+      if (pending) return { hidden: false, id: m.id, path: pending.path, disabled: true, label: pending.path === "v1/unload" ? ACT["v1/unload"][0] : "Unload", title: "" };
+      const busy = live.state === "reading" || live.state === "generating" || live.queued > 0;
+      return { hidden: false, id: m.id, path: "v1/unload", disabled: busy, label: "Unload", title: busy ? "A request is running or queued" : `Unload ${m.id}; the next request loads it again` };
+    }
+    const loadLabel = v === "loading" || pending && pending.path === "v1/load" ? ACT["v1/load"][0] : "Load";
+    return { hidden: false, id: m.id, path: "v1/load", disabled: v === "loading" || !!pending, label: loadLabel,
+             title: m.asleep ? `Wake ${m.id} now` : v === "failed" ? `Retry loading ${m.id}` : `Load ${m.id} now` };
+  }
   if (live.state === "loading") return { hidden: true };
   const m = models.find(x => x.status.value === "loaded" && !x.asleep)
     || models.find(x => x.status.value === "loaded" && x.parked_mib == null);
@@ -736,9 +750,9 @@ function drawUnload(models, live) {
   const b = $("#unload"), u = unloadView(models, live);
   b.hidden = u.hidden;
   if (u.hidden) return;
-  b.dataset.v = u.id; b.disabled = u.disabled; b.title = u.title; text(b, u.label);
+  b.dataset.v = u.id; b.dataset.path = u.path || "v1/unload"; b.disabled = u.disabled; b.title = u.title; text(b, u.label);
 }
-$("#unload").addEventListener("click", e => control("v1/unload", e.currentTarget.dataset.v));
+$("#unload").addEventListener("click", e => control(e.currentTarget.dataset.path || "v1/unload", e.currentTarget.dataset.v));
 
 /* ---- the no-model screen saver: a field of basalt column tops seen from above, on its own. A soft band of light crosses it every ~40 s,
    and now and then one column flares ember and cools back to stone over ~9 s. The mark's seven columns sit at the centre, its
