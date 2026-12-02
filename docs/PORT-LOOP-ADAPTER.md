@@ -53,6 +53,11 @@ fusions the LoRAs can't ride are bypassed per-loop-step exactly as in Strata (`!
   pass over [16,32), +4 coda) ⇒ **T <= 4**, T=4 exactly at the cap, T >= 5 fails loud with a
   named message. (An earlier draft said "T <= 3; T=4 needs >= 32" — wrong arithmetic; the
   cap is base-prelude+coda 12 + 4 per extra pass, not 8 per pass.)
+- Prompt path: `--loop-prefill` (default on; `engine.loop-prefill` in serve config) runs the
+  prefill on the plain pass-0 itinerary when off — upstream-PR-#1161-style, where the extra
+  passes' GDN/QSA state starts empty at the first decoded token. Looped prefill costs
+  `(4*T+8)/48` of the layer work (1.67x at T=3) plus pass-boundary re-norms and per-visit
+  expert streaming; the quality delta of the shortcut is unmeasured (see below).
 
 ## Review round (12-02, four-angle subagent swarm + parent pass)
 
