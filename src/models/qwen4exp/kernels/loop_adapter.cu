@@ -620,7 +620,7 @@ bool upload_folded_lora(const std::map<std::string, HostTensor>& tensors, const 
 
 const LoopAdapter& loop_adapter() { return g_store.pub; }
 
-void loop_adapter_set_prefill_loop(bool on) { g_store.pub.prefill_loop = on; }
+void loop_adapter_set_prefill_passes(int passes) { g_store.pub.prefill_passes = passes; }
 
 const LoopLoraPair* LoopAdapter::lora(int pass, int64_t layer, LoopTarget target) const {
     if (!loaded()) return nullptr;
@@ -923,7 +923,7 @@ int64_t loop_extra_qsa_slots(int64_t layer_lo, int64_t layer_hi, int64_t qsa_int
 }
 
 std::vector<LoopStep> build_loop_schedule(int64_t n_layers, int64_t qsa_interval, int64_t layer_lo,
-                                          int64_t layer_hi, bool plain) {
+                                          int64_t layer_hi, bool plain, int passes) {
     const int64_t I = std::max<int64_t>(qsa_interval, 1);
     if (layer_hi < 0 || layer_hi > n_layers) layer_hi = n_layers;
     if (layer_lo < 0) layer_lo = 0;
@@ -969,8 +969,9 @@ std::vector<LoopStep> build_loop_schedule(int64_t n_layers, int64_t qsa_interval
         out.push_back(s);
     }
     // Extra passes p = 1..T-1 over [core_start, core_end)
+    const int eff_passes = passes > 0 ? passes : la.num_passes;
     if (layer_lo <= la.core_start && layer_hi >= la.core_end) {
-        for (int p = 1; p < la.num_passes; ++p) {
+        for (int p = 1; p < eff_passes; ++p) {
             for (int i = 0; i < la.core_len(); ++i) {
                 const int64_t l = la.core_start + i;
                 LoopStep s;

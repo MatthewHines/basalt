@@ -160,9 +160,17 @@ int weights(Context& context) {
             basalt::log::error("basalt generate", "loop adapter: %s", le.c_str());
             return 2;
         }
-        basalt::kernels::loop_adapter_set_prefill_loop(o.loop_prefill);
+        if (o.loop_prefill > o.loop_passes) {
+            basalt::log::error("basalt generate", "--loop-prefill-passes %d exceeds --loop-passes %d "
+                                                   "(the prefill would index state slots the session never carved)",
+                               o.loop_prefill, o.loop_passes);
+            return 2;
+        }
+        basalt::kernels::loop_adapter_set_prefill_passes(o.loop_prefill);
         basalt::log::info("basalt generate", "loop adapter: %s prefill=%s",
-                          loop_summary.c_str(), o.loop_prefill ? "looped" : "plain");
+                          loop_summary.c_str(),
+                          o.loop_prefill == 0 ? "plain"
+                          : o.loop_prefill < 0 ? "looped(sync)" : std::to_string(o.loop_prefill).c_str());
     }
     if (o.max_context < (int64_t) o.tokens.size() + o.max_new) {
         basalt::log::error("basalt generate", "--max-context %lld cannot hold %zu prompt + %lld new tokens",
