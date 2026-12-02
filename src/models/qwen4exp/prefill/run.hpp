@@ -4,6 +4,7 @@
 #include "layout.hpp"
 #include "stream_copy.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/core/on_device.hpp"
@@ -66,6 +67,11 @@ struct Prefill::Run {
                            (ss.ple.w.key_bf16 != nullptr || ss.ple.w.key_native_data != nullptr) &&
                            m.region_bytes / ((uint64_t) (3 * basalt::kernels::NG_HC_DIM + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     const int32_t prev0[2] = {prev[0], prev[1]};
+    // a looped adapter runs the prompt through the plan's itinerary (Strata's contract: prefill and decode are
+    // two implementations of the same model function); unloaded, the plan is the plain [LB, LE) range
+    const bool loop_on = basalt::kernels::loop_adapter().loaded();
+    const std::vector<basalt::kernels::LoopStep> loop_plan =
+        basalt::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, owner.stage_lb_, owner.stage_le_);
     std::string ple_next_err;
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it
     int ple_buf = 0;
@@ -80,7 +86,7 @@ struct Prefill::Run::Chunk {
     bool ple_layer(int64_t l);
     bool start_stream();
     bool publish_route(int64_t layer);
-    bool layer(int64_t l);
+    bool layer(size_t sidx);
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);
@@ -121,6 +127,12 @@ struct Prefill::Run::Chunk {
     decltype(Run::pos0)& pos0 = run.pos0;
     decltype(Run::err)& err = run.err;
     decltype(Run::owner)& owner = run.owner;
+    const std::vector<basalt::kernels::LoopStep>& plan = run.loop_plan;
+    const bool loop_on = run.loop_on;
+    // the current plan step, set by layer(): the attention/MoE halves read the slot ordinals and pass from here
+    size_t sidx = 0;
+    int pass = 0;
+    const basalt::kernels::LoopStep* stp = nullptr;
     int64_t c0;
     const int64_t T, p0;
     bool ple_pending = ple_on;

@@ -70,6 +70,7 @@ struct Prefill::Run::Chunk::Experts {
     decltype(Chunk::ppc)& ppc = chunk.ppc;
     decltype(Chunk::seq)& seq = chunk.seq;
     decltype(Chunk::seq_start)& seq_start = chunk.seq_start;
+    decltype(Chunk::sidx)& sidx = chunk.sidx;   // the current plan step (the seq_start rows are keyed by it)
     decltype(Chunk::consumed)& consumed = chunk.consumed;
     decltype(Chunk::a_issued)& a_issued = chunk.a_issued;
     decltype(Chunk::a_consumed)& a_consumed = chunk.a_consumed;
@@ -174,6 +175,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     decltype(Experts::ppc)& ppc = experts.ppc;
     decltype(Experts::seq)& seq = experts.seq;
     decltype(Experts::seq_start)& seq_start = experts.seq_start;
+    decltype(Experts::sidx)& sidx = experts.sidx;
     decltype(Experts::consumed)& consumed = experts.consumed;
     decltype(Experts::a_issued)& a_issued = experts.a_issued;
     decltype(Experts::a_consumed)& a_consumed = experts.a_consumed;

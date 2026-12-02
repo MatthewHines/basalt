@@ -228,9 +228,8 @@ bool Verifier::WindowRecorder::qsa(size_t sidx, const LayerView& v, bool read_q8
         PdlScope pq(pdl2 && fused_pre && qb);   // PDL2: after the K/V post kernel
         dense_proj(8, wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N,
                    (int) (NH * 2 * HD), n, cs);
-        if (has_qsa_l)   // q's delta rides its head slots of the fused q|gate row
-            loop_lora_add_heads(xm, (int) N, v_.qfull_, (int) (NH * 2 * HD), (int) (2 * HD), (int) HD, pass, l,
-                                LoopTarget::kQsaQ, n, cs);
+        if (has_qsa_l)   // the trained q LoRA covers the whole q|gate projection (Strata's row, both halves)
+            loop_lora_add(xm, (int) N, v_.qfull_, (int) (NH * 2 * HD), pass, l, LoopTarget::kQsaQ, n, cs);
         if ((fused_pre || fused_q4) && (qb || fused_q4))
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wiq->data, v_.qidx_,
                                       IQ * ID, N, IQ * ID, n, cs);

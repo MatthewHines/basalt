@@ -11,15 +11,28 @@
 namespace basalt::prefill {
 using namespace detail;
 
-bool Prefill::Run::Chunk::layer(int64_t l) {
+bool Prefill::Run::Chunk::layer(size_t sidx_arg) {
+    sidx = sidx_arg;
+    stp = &plan[sidx];
+    const int64_t l = stp->layer;
+    pass = stp->pass;
     core::progress_beat();   // the serve watchdog: a prompt chunk of 8192 tokens is still moving
     if (owner.on_layer && LB == 0 && owner.next_ == nullptr) owner.on_layer(l, g.n_layers, T, p0);
     core::progress_at("reading the prompt (batched): layer", l, p0);   // a stall names layer and chunk
     const core::LayerView v(*m.wt, l);
-    if (l == std::max<int64_t>(LB, 1) && !ple_land()) return false;   // the PLE rows, read from layer 1 on
-    if (l == 1 && LB == 0 && ple_on) copy_ahead(1);
+    if (pass == 0 && l == std::max<int64_t>(LB, 1) && !ple_land()) return false;   // the PLE rows, read from layer 1 on
+    if (pass == 0 && l == 1 && LB == 0 && ple_on) copy_ahead(1);
     // ---- the PLE block at layer 1, token by token (its conv reads the previous tokens' rows)
-    if (!ple_layer(l)) return false;
+    if (pass == 0 && !ple_layer(l)) return false;
+    // ---- the looped adapter's workspace entry and cross-pass mixer rewrite R at the pass boundaries
+    if (stp->run_workspace_entry) {
+        basalt::kernels::loop_workspace_entry(m.R_anchor, m.R_mprev, m.R, pass - 1, (int) T, m.cs);
+        normed = false;
+    }
+    if (stp->run_cross_pass_mixer) {
+        basalt::kernels::loop_cross_pass_mixer(m.R, m.R_mprev, m.R, pass - 1, stp->core_step, (int) T, m.cs);
+        normed = false;
+    }
     for (int half = 0; half < 2; ++half) {
         // ---- the hyper-connection read of this half
         const char* pre = half == 0 ? "hc_attn_" : "hc_ffn_";
@@ -36,9 +49,10 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             err = "prefill: " + su + " is not a resident BF16 tensor of the hc shape";
             return false;
         }
-        // the attention half reads only the BF16 and FP16 images of the mixed rows
+        // the attention half reads only the BF16 and FP16 images of the mixed rows - unless the looped adapter's
+        // FP32 LoRA GEMVs need them, which they do at every projection of a looped step
         up_mix(m.gemm, (const uint16_t*) wu->data, m.lo16, m.gated, m.R, m.grs, (const float*) wn->data,
-               half == 0 ? nullptr : m.mixed, m.mixed_bf, m.mixed_h, T, m.cs);
+               half == 0 && !loop_on ? nullptr : m.mixed, m.mixed_bf, m.mixed_h, T, m.cs);
         if (!bf16_proj(m.gemm, wi, m.xn16, m.inj, T, si, err)) return false;
 
         if (half == 0 && !core::is_qsa_layer(g, l)) {
@@ -50,9 +64,10 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
         // ---- the hyper-connection write of this half; fused with the next half's norm when nothing else
         // touches R in between (not the stage's last half, not before the PLE block of layer 1, not under a
-        // control vector)
-        const int64_t nl = half == 0 ? l : l + 1;
-        const bool fuse = nl < LE && !(half == 1 && nl == 1 && ple_on) &&
+        // control vector, not where the looped adapter materializes and checkpoints R)
+        const int64_t nl = half == 0 ? l : (sidx + 1 < plan.size() ? plan[sidx + 1].layer : LE);
+        const bool loop_mat = half == 1 && loop_on && stp->materialize_after;
+        const bool fuse = nl < LE && !loop_mat && !(half == 1 && nl == 1 && ple_on) &&
                           !(half == 1 && basalt::kernels::cvec().covers(l));
         const core::WeightRef* wnn = nullptr;
         if (fuse) {
@@ -68,6 +83,20 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
         if (half == 1 && basalt::kernels::cvec().covers(l))   // --control-vector-scaled
             basalt::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
+        if (loop_mat) {
+            // the plan's boundary: keep the residual checkpoints the next pass's entry and mixer read
+            if (stp->save_anchor_after)
+                cudaMemcpyAsync(m.R_anchor, m.R, (size_t) T * D * sizeof(float), cudaMemcpyDeviceToDevice, m.cs);
+            if (stp->save_mprev_after) {
+                if (pass == 0 && basalt::kernels::loop_adapter().cd_omega != 0.0f)
+                    cudaMemcpyAsync(m.R_m0, m.R, (size_t) T * D * sizeof(float), cudaMemcpyDeviceToDevice, m.cs);
+                if (pass == basalt::kernels::loop_adapter().num_passes - 1 &&
+                    basalt::kernels::loop_adapter().cd_omega != 0.0f)
+                    basalt::kernels::loop_cd_hidden(m.R, m.R_m0, m.R, basalt::kernels::loop_adapter().cd_omega,
+                                                    (int) T, m.cs);
+                cudaMemcpyAsync(m.R_mprev, m.R, (size_t) T * D * sizeof(float), cudaMemcpyDeviceToDevice, m.cs);
+            }
+        }
     }
     return true;
 }

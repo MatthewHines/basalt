@@ -68,8 +68,8 @@ bool Prefill::Run::Chunk::execute() {
     if (!inputs()) return false;
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
-    for (int64_t l = LB; l < LE; ++l) {
-        if (!layer(l)) return false;
+    for (size_t sidx = 0; sidx < plan.size(); ++sidx) {
+        if (!layer(sidx)) return false;
     }
     return true;
 }
