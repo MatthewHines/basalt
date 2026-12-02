@@ -30,6 +30,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 
 #include <cuda_runtime.h>
 
@@ -520,6 +521,7 @@ private:
     uint32_t* skip_ = nullptr;   // per group, the ring whose plan the device built (0: the host's)
     unsigned long long* slot_off_d_ = nullptr;   // the slot offsets on the device
     int64_t lb_ = 0, le_ = -1;           ///< set_stage: the layers this verifier runs (-1: to the last)
+    std::vector<basalt::kernels::LoopStep> loop_plan_;   ///< per-step execution schedule (identity when no loop adapter)
     const float* hand_in_ = nullptr;
     float* hand_out_ = nullptr;
     Verifier* next_ = nullptr;
@@ -634,6 +636,8 @@ private:
     void* arena_ = nullptr;
     int32_t *tok_ = nullptr, *step_ = nullptr, *pos_ = nullptr, *commit_ = nullptr;
     float *ple_ = nullptr, *emb_ = nullptr, *R_ = nullptr, *mixed_ = nullptr, *bo_ = nullptr;
+    float *R_anchor_ = nullptr, *R_mprev_ = nullptr, *R_m0_ = nullptr;   // looped adapter residual checkpoints
+    float *ab_alpha_ = nullptr, *ab_beta_ = nullptr;                     // looped adapter GDN a/b LoRA scratch
     float *inj_ = nullptr, *inj2_ = nullptr, *lo_ = nullptr, *rs_ = nullptr, *xn_ = nullptr;
     uint8_t* xq_ = nullptr;                                   // T columns of q8_1
     uint8_t* sh_xq_ = nullptr;                                // T columns of q8_1 for shared expert branch

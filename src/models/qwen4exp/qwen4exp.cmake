@@ -14,6 +14,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/s2_gemv_q8.cu
   src/models/qwen4exp/kernels/s2_expert_grouped.cu
   src/models/qwen4exp/kernels/shared_expert.cu
+  src/models/qwen4exp/kernels/loop_adapter.cu
   src/models/qwen4exp/kernels/gr.cu
   src/models/qwen4exp/kernels/gdn.cu
   src/models/qwen4exp/kernels/qsa.cu

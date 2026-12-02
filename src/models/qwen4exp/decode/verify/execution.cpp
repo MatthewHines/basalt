@@ -254,10 +254,10 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
     const uint32_t* const ple_rows = fl_.ple_rows.data();
     volatile uint32_t* const seq = h_seq_;
     volatile uint32_t* const flag = h_flag_;
-    const int64_t steps = le_ - lb_;
+    const int64_t steps = (int64_t) loop_plan_.size();
     while (fl_.k < steps) {
         const int64_t k = fl_.k;
-        const int64_t l = lb_ + k;
+        const int64_t l = loop_plan_[(size_t) k].layer;
         const uint32_t want = (uint32_t) (k + 1);
         if (!fl_.waiting) {
             fl_.waiting = true;

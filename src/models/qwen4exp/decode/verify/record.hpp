@@ -21,10 +21,10 @@ struct Verifier::WindowRecorder {
     bool run();
     bool inputs();
     bool ple_fork();
-    bool pre(int64_t l);
-    bool gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split);
-    bool qsa(int64_t l, const LayerView& v, bool read_q8);
-    bool post(int64_t l);
+    bool pre(size_t sidx);
+    bool gdn(size_t sidx, const LayerView& v, bool read_q8, bool gs_split);
+    bool qsa(size_t sidx, const LayerView& v, bool read_q8);
+    bool post(size_t sidx);
     bool head();
     float* Rt(int t) const { return v_.R_ + (size_t) t * HC * N; }
     void stamp(int64_t l, int i) const {
@@ -37,6 +37,9 @@ struct Verifier::WindowRecorder {
     cudaStream_t cs;
     std::string& err;
     const ModelGeometry& g = *v_.g_;
+    // the window's execution steps: one per layer, or the looped core passes when a loop adapter is loaded
+    const std::vector<basalt::kernels::LoopStep>& plan = v_.loop_plan_;
+    const bool loop_on = basalt::kernels::loop_adapter().loaded();
     const WeightTable& wt = *v_.wt_;
     SessionState& ss = *v_.ss_;
     const int64_t N = g.n_embd, HC = g.hc, K = ss.k, C = g.ssm_conv_channels, ZV = g.ssm_value_dim;

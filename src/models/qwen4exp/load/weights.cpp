@@ -1,5 +1,6 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
 
@@ -144,6 +145,20 @@ int weights(Context& context) {
         std::string ce;
         if (!cli::load_control_vectors(o, g, cvec_summary, ce)) {
             basalt::log::error("basalt generate", "control vector: %s", ce.c_str());
+            return 2;
+        }
+    }
+    // the looped adapter too, before session_init: its per-pass state slots are part of every session's carve
+    if (!o.loop_adapter.empty()) {
+        std::string loop_summary, le;
+        if (!basalt::kernels::loop_adapter_load(o.loop_adapter, o.loop_passes, (float) o.loop_cd_omega,
+                                                g.n_layers, g.n_embd, g.hc, loop_summary, le)) {
+            basalt::log::error("basalt generate", "loop adapter: %s", le.c_str());
+            return 2;
+        }
+        basalt::log::info("basalt generate", "loop adapter: %s", loop_summary.c_str());
+        if (o.no_capture) {
+            basalt::log::error("basalt generate", "--loop-adapter needs the captured decode path (clear --no-capture)");
             return 2;
         }
     }

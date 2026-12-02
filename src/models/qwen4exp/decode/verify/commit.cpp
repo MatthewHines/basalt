@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
@@ -46,6 +47,8 @@ basalt::kernels::GdnCommitLayers Verifier::commit_gdn_args() const {
     basalt::kernels::GdnCommitLayers ga = commit_gdn_layer(gdn_index);
     ga.n_layers = 0;
     for (int64_t l = lb_; l < le_; ++l) ga.n_layers += is_qsa_layer(g, l) ? 0 : 1;
+    if (basalt::kernels::loop_adapter().loaded())
+        ga.n_layers += (int) basalt::kernels::loop_extra_gdn_slots(lb_, le_, std::max<int64_t>(g.qsa_interval, 1));
     if (lazy_on()) ga.n_layers = std::min(ga.n_layers, 1);
     return ga;
 }
@@ -55,7 +58,10 @@ bool Verifier::finisher_on() const {
            fin_blocks_ > 0;
 }
 
-bool Verifier::lazy_on() const { return finisher_on() && dm_ != nullptr && gs_nk0_ == 0 && lz_s_ != nullptr; }
+bool Verifier::lazy_on() const {
+    return finisher_on() && dm_ != nullptr && gs_nk0_ == 0 && lz_s_ != nullptr &&
+           !basalt::kernels::loop_adapter().loaded();   // the lazy commit indexes base slots only
+}
 
 // the stage's GDN layers after its first, the lazy ones
 basalt::kernels::GdnCommitLayers Verifier::commit_gdn_lazy_args() const {
@@ -111,21 +117,22 @@ bool Verifier::capture_commit(std::string& err) {
         if (prof_on_) gpu_stamp(prof_, (int) (g.n_layers * kProfPer + 3), cm_);
         copy_i32_from_mapped(commit_, m_commit_, 2 + MT, cm_);
         gdn_commit_begin(commit_ctl_, m_commit_ + 2 + MT, m_pend_, cm_);
-        int64_t qsa_index = 0;
-        for (int64_t l = 0; l < lb_; ++l) qsa_index += is_qsa_layer(g, l) ? 1 : 0;
         {   // every QSA layer's indexer appends in one launch, every GDN layer's replay in another
             const GdnCommitLayers ga = commit_gdn_args();
             QsaCommitLayers qa;
             qa.pos = commit_ + 2; qa.epsilon = EPS; qa.n_tok = (int) MT;
-            for (int64_t l = lb_; l < le_ && ok; ++l) {
+            // the plan's visits, in execution order: base slots when plain, extras included when looped
+            for (size_t si = 0; si < loop_plan_.size() && ok; ++si) {
+                const int64_t l = loop_plan_[si].layer;
                 if (!is_qsa_layer(g, l)) continue;
+                const int64_t qi = loop_plan_[si].qsa_slot;
                 const LayerView v(*wt_, l);
                 const WeightRef* wikn = need(v, "indexer.k_norm.weight", err);
                 if (!wikn || qa.n_layers >= kQsaCommitMaxLayers) { ok = false; break; }
-                const QsaState& st = ss.qsa_states[qsa_index + qa.n_layers];
+                const QsaState& st = ss.qsa_states[qi];
                 QsaCommitLayer& q = qa.layer[qa.n_layers++];
-                q.raw = idx_raw_L_ + (size_t) ((qsa_index + qa.n_layers - 1) * MT) * ID;
-                q.tail_snap = tail_snap_ + (size_t) (qsa_index + qa.n_layers - 1) * TS;
+                q.raw = idx_raw_L_ + (size_t) (qi * MT) * ID;
+                q.tail_snap = tail_snap_ + (size_t) qi * TS;
                 q.gamma = (const float*) wikn->data;
                 q.tail = st.idx_tail; q.dead = st.idx_dead; q.pooled = st.idx_pooled; q.block_pos = st.idx_block_pos;
                 q.max_cells = (int) st.max_cells;

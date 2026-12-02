@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
@@ -22,11 +23,14 @@
 namespace basalt::core {
 using namespace verify_detail;
 
-// post(l, group): experts, combine
-bool Verifier::WindowRecorder::post(int64_t l) {
+// post(step): experts, combine
+bool Verifier::WindowRecorder::post(size_t sidx) {
     using namespace basalt::kernels;
+    const LoopStep& stp = plan[sidx];
+    const int64_t l = stp.layer;
+    const int pass = stp.pass;
     const int n = T;
-    const uint32_t ring = (uint32_t) (l - v_.lb_ + 1);
+    const uint32_t ring = (uint32_t) (sidx + 1);
     const int64_t cap = (int64_t) n * K, capx = (int64_t) v_.max_t_ * K;
     int32_t* pl = v_.plan_;
     const int32_t* p_counts = pl;
@@ -108,7 +112,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
             ga.plan = P; ga.xq = v_.nat_xq_;
             { ga.ring_on = true; ga.ring = glue_ring; }
             if (v_.dm_->landed_pin != nullptr) {
-                ga.landed = v_.dm_->landed + (l - v_.lb_);
+                ga.landed = v_.dm_->landed + (int64_t) sidx;
                 ga.landed_need = v_.dm_->landed + v_.dm_->rings;
                 ga.landed_stop = v_.dm_->m_w + 60;
             }
@@ -203,10 +207,23 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         if (!moe_combine_parts(g, l, K, mb, v_.parts_ + (size_t) t * K * N, v_.bo_ + t * N, cs, err)) return false;
     }
     stamp(l, 24);
-    if (l == g.n_layers - 1) {
+    if (l == g.n_layers - 1 && pass == 0) {
         if (!fuse_head_gr) {
             for (int t = 0; t < T; ++t) gr_write(Rt(t), v_.bo_ + t * N, v_.inj2_ + t * HC, gs, Rt(t), cs);
             if (cvec().covers(l)) cvec_apply(Rt(0), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs);
+        }
+    } else if (loop_on && stp.materialize_after) {
+        // the looped schedule's boundary: fold the FFN write, keep the checkpoints the next pass reads
+        for (int t = 0; t < T; ++t) gr_write(Rt(t), v_.bo_ + t * N, v_.inj2_ + t * HC, gs, Rt(t), cs);
+        if (cvec().covers(l)) cvec_apply(Rt(0), l, n, HC * N, nullptr, 0, nullptr, 0, false, cs);
+        if (stp.save_anchor_after)
+            cudaMemcpyAsync(v_.R_anchor_, Rt(0), (size_t) T * HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+        if (stp.save_mprev_after) {
+            if (pass == 0 && loop_adapter().cd_omega != 0.0f)
+                cudaMemcpyAsync(v_.R_m0_, Rt(0), (size_t) T * HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
+            if (pass == loop_adapter().num_passes - 1 && loop_adapter().cd_omega != 0.0f)
+                loop_cd_hidden(Rt(0), v_.R_m0_, Rt(0), loop_adapter().cd_omega, n, cs);
+            cudaMemcpyAsync(v_.R_mprev_, Rt(0), (size_t) T * HC * N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
         }
     } else if (cvec().covers(l)) {
         cvec_apply(Rt(0), l, n, HC * N, v_.bo_, N, v_.inj2_, HC, true, cs);

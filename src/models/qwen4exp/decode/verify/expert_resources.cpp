@@ -1,4 +1,5 @@
 #include "basalt/core/device_copy.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -54,6 +55,10 @@ bool Verifier::dm_init(std::string& err) {
     dm_ = d;
     const int64_t LE = g.n_layers * g.n_expert, N = g.n_embd, T = max_t_, K = ss_->k;
     d->rings = le_ - lb_;
+    {   // a looped adapter's extra passes add steps beyond the layer count
+        const auto sched = basalt::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, lb_, le_);
+        d->rings = std::max<int64_t>(d->rings, (int64_t) sched.size());
+    }
     d->x_stride = (size_t) (T * N);
     d->xq_stride = (size_t) (T * (N / 32) * 36);
     bool ok = cudaMalloc((void**) &d->res0, (size_t) LE * 4) == cudaSuccess &&

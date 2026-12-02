@@ -10,6 +10,12 @@ struct Options : CommonOptions {
     int64_t ple_row_cache = 1 << 20;   ///< bounded row cache (rows of 90 B); 0 disables
     int ple_inflight = 256;   // the prompt path reads a chunk's rows at once, so the SSD stays busy
     double ple_delay_us = 0;           ///< fault injection: every row read completes no earlier than this
+    /// Looped Qwen3.8-Flash-Next (ported from Strata a264c208c): the recurrent-depth overlay.
+    /// `--loop-adapter FILE` loads a looped adapter checkpoint (`.safetensors`, sibling `.json` optional) that runs
+    /// core layers `[core_start, core_end)` for T passes. Empty (default) = stock forward, byte-identical.
+    std::string loop_adapter;
+    int loop_passes = 2;              ///< T over the core (`2..8`); only meaningful with `--loop-adapter`
+    double loop_cd_omega = 0.0;       ///< optional ratio-preserving LoopCD-Hidden after the last pass (default off)
     std::string dump_residual;
     /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
     /// bf16 projections and the stream mean) recompute cheaply in Python, and only the large GEMV does not.
