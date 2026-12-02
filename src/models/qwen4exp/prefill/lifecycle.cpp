@@ -92,7 +92,8 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         err = "prefill: the stage's layer range is wrong";
         return false;
     }
-    if (basalt::kernels::loop_adapter().loaded() && (stage_lb_ != 0 || stage_le_ != g.n_layers)) {
+    if (basalt::kernels::loop_adapter().loaded() && basalt::kernels::loop_adapter().prefill_loop &&
+        (stage_lb_ != 0 || stage_le_ != g.n_layers)) {
         // the looped itinerary is mapped for full-range sessions only (see Verifier::init); the prompt
         // path would otherwise run a pass-0-only schedule over its slice while the decode stages loop.
         err = "prefill: --loop-adapter needs the full layer range; a layer-split/multi-GPU stage is not mapped";

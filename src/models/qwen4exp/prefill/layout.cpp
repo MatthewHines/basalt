@@ -281,7 +281,7 @@ bool Prefill::carve(size_t T, void* alloc) {
     core::SessionState& ss = *m.ss;
     bool ok = true;
     m.R = o.take<float>(T * D, ok);
-    if (basalt::kernels::loop_adapter().loaded()) {   // the looped adapter's residual checkpoints (per chunk)
+    if (basalt::kernels::loop_adapter().loaded() && basalt::kernels::loop_adapter().prefill_loop) {  // the looped adapter's residual checkpoints (per chunk)
         m.R_anchor = o.take<float>(T * D, ok);
         m.R_mprev = o.take<float>(T * D, ok);
         m.R_m0 = o.take<float>(T * D, ok);
@@ -421,7 +421,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     // `carve`'s order, buffer for buffer: R, (the looped adapter's three checkpoints when loaded), inj, mixed,
     // mixed_bf, mixed_h, bo (the hyper-connection rows live in the region).
     f(T * D);
-    if (basalt::kernels::loop_adapter().loaded()) { f(T * D); f(T * D); f(T * D); }
+    if (basalt::kernels::loop_adapter().loaded() && basalt::kernels::loop_adapter().prefill_loop) { f(T * D); f(T * D); f(T * D); }
     f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); f(T * N);
     o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();

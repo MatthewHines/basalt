@@ -620,6 +620,8 @@ bool upload_folded_lora(const std::map<std::string, HostTensor>& tensors, const 
 
 const LoopAdapter& loop_adapter() { return g_store.pub; }
 
+void loop_adapter_set_prefill_loop(bool on) { g_store.pub.prefill_loop = on; }
+
 const LoopLoraPair* LoopAdapter::lora(int pass, int64_t layer, LoopTarget target) const {
     if (!loaded()) return nullptr;
     const int ti = (int) target;
@@ -920,7 +922,8 @@ int64_t loop_extra_qsa_slots(int64_t layer_lo, int64_t layer_hi, int64_t qsa_int
     return n_core_qsa * (int64_t) la.extra_passes();
 }
 
-std::vector<LoopStep> build_loop_schedule(int64_t n_layers, int64_t qsa_interval, int64_t layer_lo, int64_t layer_hi) {
+std::vector<LoopStep> build_loop_schedule(int64_t n_layers, int64_t qsa_interval, int64_t layer_lo,
+                                          int64_t layer_hi, bool plain) {
     const int64_t I = std::max<int64_t>(qsa_interval, 1);
     if (layer_hi < 0 || layer_hi > n_layers) layer_hi = n_layers;
     if (layer_lo < 0) layer_lo = 0;
@@ -937,7 +940,7 @@ std::vector<LoopStep> build_loop_schedule(int64_t n_layers, int64_t qsa_interval
 
     const LoopAdapter& la = g_store.pub;
     std::vector<LoopStep> out;
-    if (!la.loaded()) {
+    if (!la.loaded() || plain) {
         out.reserve((size_t) (layer_hi - layer_lo));
         for (int64_t l = layer_lo; l < layer_hi; ++l) {
             LoopStep s;
