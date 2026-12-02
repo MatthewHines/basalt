@@ -134,14 +134,12 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 }
 
 void session_release(SessionState& s) {
-    for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j) {
-        QsaState& q = s.qsa_states[s.qsa_ord0 + j];
-        if (q.owns_rope) {
-            basalt::kernels::rope_table_release(q.cos_tab);
-            q.owns_rope = false;
+    for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j) qsa_state_release(s.qsa_states[s.qsa_ord0 + j]);
+    for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j)
+        if (s.qsa_states[s.qsa_ord0 + j].owns_rope) {
+            basalt::kernels::rope_table_release(s.qsa_states[s.qsa_ord0 + j].cos_tab);
+            s.qsa_states[s.qsa_ord0 + j].owns_rope = false;
         }
-        qsa_state_release(q);
-    }
 }
 
 int64_t session_kv_cells(const SessionState& s) {

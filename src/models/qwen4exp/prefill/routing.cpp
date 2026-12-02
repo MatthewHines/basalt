@@ -28,9 +28,16 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
         basalt::kernels::loop_lora_add(m.mixed, (int) N, m.logits, (int) m.g->n_expert, pass, l,
                                        basalt::kernels::LoopTarget::kMoeGate, (int) T, m.cs);
     route(m.logits, m.ids, m.w, T, m.g->n_expert, m.cs);
-    if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
+    // the histogram is a per-layer, per-prompt statistic; under the loop a layer is visited T times, so
+    // only the base pass (pass 0) counts — the extra passes' routing is not double-counted.
+    if (m.hist_on && (!loop_on || pass == 0)) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;
-    if (ahead_n > 0 && l + 1 < LE) {   // the next layer's routing guessed (the logits are free again)
+    // the next layer's routing guessed (the logits are free again): only when the plan's next step really
+    // is l+1 — at a pass boundary the next step is core_start, and guessing coda l+1 would stage rows
+    // nothing runs against until much later (wasted copy-ahead work, stale guess map; review 12-02).
+    const bool guess_next = ahead_n > 0 && l + 1 < LE &&
+        (!loop_on || (sidx + 1 < plan.size() && plan[sidx + 1].layer == l + 1));
+    if (guess_next) {
         const core::LayerView vn(*m.wt, l + 1);
         const core::WeightRef* wrn = vn.get("ffn_gate_inp.weight");
         std::string e2;

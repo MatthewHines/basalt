@@ -178,10 +178,20 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     const uint64_t nG = (uint64_t) (g.n_gdn_layers() + basalt::kernels::loop_extra_gdn_slots(0, g.n_layers, g.qsa_interval));
     const uint64_t nQ = (uint64_t) (g.n_qsa_layers() + basalt::kernels::loop_extra_qsa_slots(0, g.n_layers, g.qsa_interval));
     loop_plan_ = basalt::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, lb_, le_);
-    if (basalt::kernels::loop_adapter().loaded())
+    if (basalt::kernels::loop_adapter().loaded()) {
+        // the MVP maps the looped itinerary onto full-range sessions: a stage whose [lb_,le_) does not
+        // cover [0,n_layers) would silently schedule pass-0-only over its slice (build_loop_schedule's
+        // extra-pass gate) while the prompt path carves per-stage ordinals — refuse the combination.
+        const int64_t hi = le_ < 0 ? g.n_layers : le_;
+        if (lb_ != 0 || hi != g.n_layers) {
+            err = "verify: --loop-adapter needs the full layer range; a layer-split/multi-GPU stage "
+                  "([layer_lo,layer_hi] set on this session) is not mapped";
+            return false;
+        }
         basalt::log::info("basalt", "verify: looped schedule %zu steps over layers [%lld,%lld) (T=%d)",
-                          loop_plan_.size(), (long long) lb_, (long long) (le_ < 0 ? g.n_layers : le_),
+                          loop_plan_.size(), (long long) lb_, (long long) hi,
                           basalt::kernels::loop_adapter().num_passes);
+    }
     const uint64_t HS = (uint64_t) basalt::kernels::NG_HIST * basalt::kernels::NG_HC_DIM;
     const uint64_t TS = (uint64_t) (s.idx_block - 1) * ID;
     const int max_in = (int) std::max<uint64_t>(std::max<uint64_t>(N, ZV), NH * HD);

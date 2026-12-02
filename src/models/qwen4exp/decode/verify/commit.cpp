@@ -128,7 +128,13 @@ bool Verifier::capture_commit(std::string& err) {
                 const int64_t qi = loop_plan_[si].qsa_slot;
                 const LayerView v(*wt_, l);
                 const WeightRef* wikn = need(v, "indexer.k_norm.weight", err);
-                if (!wikn || qa.n_layers >= kQsaCommitMaxLayers) { ok = false; break; }
+                if (!wikn) { ok = false; break; }
+                if (qa.n_layers >= kQsaCommitMaxLayers) {
+                    err = std::string("verify: the looped QSA commit needs ") + std::to_string(qa.n_layers + 1) +
+                          " layer slots but the graph holds " + std::to_string(kQsaCommitMaxLayers) +
+                          " (base QSA layers + 4 per extra pass; T <= 4 at 48 layers/interval 4)";
+                    ok = false; break;
+                }
                 const QsaState& st = ss.qsa_states[qi];
                 QsaCommitLayer& q = qa.layer[qa.n_layers++];
                 q.raw = idx_raw_L_ + (size_t) (qi * MT) * ID;

@@ -43,16 +43,44 @@ fusions the LoRAs can't ride are bypassed per-loop-step exactly as in Strata (`!
 - **State contract**: per-pass GDN/QSA slots are *persistent* (Strata semantics — each pass
   keeps its own evolving state across windows). The conversation-snapshot carve check was
   widened to `base + loop_extra_*_slots` (full-range sessions only; that is where the loop lives).
-- Refusals: batch/drafting windows and eager capture fail loud when the adapter is loaded.
-  LoopCD (`--loop-cd-omega`) is wired but unexercised (ckpt default 0.0).
-- T range: loader accepts 2..8; QSA commit cap is 24 ⇒ T ≤ 3 today (T=4 needs ≥ 32).
+- Refusals: batch/drafting windows and eager capture fail loud when the adapter is loaded;
+  a layer-split/multi-GPU stage range with the adapter loaded is now refused at `init`
+  (decode and prefill) instead of silently scheduling pass-0-only over the slice (review 12-02).
+  LoopCD (`--loop-cd-omega`) is wired and exercised live (12-02: `cd_omega=0.150`, T=3 boot,
+  probes answered; quality A/B still open).
+- T range: loader accepts 2..8; the looped QSA commit graph holds 24 layer slots and the plan
+  needs `4*T + 8` rows at 48 layers/interval 4 (pass 0 [0,32) = 8 QSA steps, +4 per extra
+  pass over [16,32), +4 coda) ⇒ **T <= 4**, T=4 exactly at the cap, T >= 5 fails loud with a
+  named message. (An earlier draft said "T <= 3; T=4 needs >= 32" — wrong arithmetic; the
+  cap is base-prelude+coda 12 + 4 per extra pass, not 8 per pass.)
+
+## Review round (12-02, four-angle subagent swarm + parent pass)
+
+- Numerical fidelity vs `a264c208c`: PASS (kernels verbatim modulo namespace; call sites
+  value-by-value; full-row fused-q add, GDN a/b epilogue, LoopCD order, schedule flags).
+  Strata's own prefill applies the shared-expert DOWN delta via `loop_lora_add_f16` on the
+  FP16 swiglu image (prefill.cpp:5694), so our prefill matches; the FP32 swiglu substitution
+  is Strata's DECODE-side rule, which our decode also matches — no parity gap to fix.
+- Fixes landed this round: full-range refusal at both `init` seams; `--no-capture` refusal
+  moved before `loop_adapter_load` (no GPU spend on a refused config); `capture_commit` names
+  the QSA-cap failure in `err`; `session_release` rope loop fixed to index
+  `qsa_states[qsa_ord0 + j]` (matched its sibling loop); prefill routing guess/copy-ahead
+  gated on the plan's next step (no wasted coda guess at pass boundaries); route histogram
+  counts pass 0 only (no T-fold inflation).
+- Adjudicated NON-fixes: `clamp_slot` silently reuses conditioning above the ckpt's `t_max`
+  — that IS the reference math (`min(i, max_passes-2, trained-2)`), kept verbatim;
+  decode gate LoRA on the non-multi router branch (`NE != 512 || K != 10`) is a latent gap
+  unreachable with our pack geometry (Strata applies it on its plain path — revisit if a
+  different expert count ever ships); `loop_adapter_free()` uncalled (268 MiB, process-exit
+  reclaim); `R_m0` carved even at omega=0 (T*D floats); full-range `nG/nQ` in the verifier
+  arena (over-allocation for a stage the refusal now prevents).
 
 ## Known gaps
 
 - Loop + `--parallel` > 1: sub-range sessions + extras are NOT mapped (extra ordinals assume
-  the full-range array layout); MVP keeps parallel 1.
-- ckpt says `num_passes=4`; HF card advertises T=1/2/3 — boot tested T=2 only.
-- LoopCD path correctness unexercised (omega 0.0 in the ckpt).
+  the full-range array layout); MVP keeps parallel 1 — now enforced by the load/init refusals.
+- ckpt `num_passes` default 4 vs card advertising T=1/2/3: boot tested T=2 and T=3 (12-02).
+- LoopCD quality at NVFP4 (omega 0.10 vs 0.15) unmeasured; wiring proven live.
 
 ## Ops notes (test-window discipline — cost real debugging time)
 
