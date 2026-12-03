@@ -456,7 +456,7 @@ void ElasticArray::trim(uint64_t bytes) {
         emit_ledger("trim", false, "", 0, 0);
         return;
     }
-    if (plain_ || !base_ || extents_.empty() || extents_.back().off < bytes) {
+    if (plain_ || !base_ || extents_.empty() || extents_.begin()->second.off < bytes) {
         emit_ledger("trim", false, "", 0, 0);
         return;
     }
