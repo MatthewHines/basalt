@@ -82,6 +82,8 @@ def run_with_mcp(svc: Service, hub, messages, tools, kw, ids, thinking, max_new,
                     box["r"] = hub.call(c.name, c.arguments, cancel)
                 except McpCancelled:
                     box["cancelled"] = True
+                except Exception as e:                      # a bug in the call path is an error result, not a cancel
+                    box["r"] = {"ok": False, "text": f"error: the tool call failed: {e}", "chars": 0}
             worker = threading.Thread(target=work, daemon=True)
             worker.start()
             try:

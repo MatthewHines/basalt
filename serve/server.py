@@ -39,7 +39,8 @@ from serve.engine.vision import (EngineVision, Vision, check_gpu, child_env, eng
                                  gpu_text, gpus_in_play, model_plan, vision_card, vision_env, vision_item)
 from serve.models import dialect_for  # noqa: E402
 from serve.handler import Server, serve  # noqa: E402
-from serve.mcp import hub_from_config  # noqa: E402
+from serve import mcp as mcp_module  # noqa: E402
+from serve.mcp import McpHub, hub_from_config  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
                             exposed_without_key, lan_addresses, origins_of)
 from serve.router import Router  # noqa: E402
@@ -233,7 +234,10 @@ def engine_echo(engine):
     return echo_engine_line
 
 
-def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
+_MCP_UNSET = object()                                   # build_model's "build the hub myself" sentinel
+
+
+def build_model(a, cfg: dict, logs, multi: bool, known, mcp_hub=_MCP_UNSET) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
     from serve.engine import modelfile
@@ -328,13 +332,15 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect, video_max_tokens=a.video_max_tokens,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
-    svc.mcp = hub_from_config(read_config(a.config), None) if a.config else None   # serve/mcp.py: a bad entry stops
-    #  here, before the minutes of loading
-    if svc.mcp is not None:
-        print(f"[server] starting {len(svc.mcp.servers)} MCP server{'s' * (len(svc.mcp.servers) != 1)} for the web "
-              f"app's chat: {', '.join(svc.mcp.servers)}", flush=True)
-        svc.mcp.start()
-        atexit.register(svc.mcp.close)                    # the servers it started end with it
+    if mcp_hub is _MCP_UNSET:                           # serve/mcp.py: a bad entry stops here, before the
+        svc.mcp = hub_from_config(read_config(a.config), a.mcp_config) if a.config else None   # minutes of loading
+        if svc.mcp is not None:
+            print(f"[server] starting {len(svc.mcp.servers)} MCP server{'s' * (len(svc.mcp.servers) != 1)} for the "
+                  f"web app's chat: {', '.join(svc.mcp.servers)}", flush=True)
+            svc.mcp.start()
+            atexit.register(svc.mcp.close)              # the servers it started end with it
+    else:
+        svc.mcp = mcp_hub if mcp_hub is None or isinstance(mcp_hub, McpHub) else None   # main()'s one hub
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0
@@ -407,6 +413,7 @@ def main() -> int:
     a = settings[0][0]                                  # the options every model shares read the same in each
     multi = len(settings) > 1
     service.DEBUG, engine_process.REQUEST_LINES = a.debug, a.request_lines
+    mcp_module.DEBUG = a.debug                          # serve/mcp.py: --debug also echoes the MCP servers' stderr
     logs = LogBuffer()                                  # this process's and the engine's output
     sys.stdout, sys.stderr = (TeeStream(ColorStream.wrap(sys.stdout), logs, "srv"),
                               TeeStream(ColorStream.wrap(sys.stderr), logs, "srv"))
@@ -436,7 +443,13 @@ def main() -> int:
         print(tagged("engine", line), flush=True)
     for c in cfgs:
         c["shared_items"], c["name_width"] = shared, width
-    services = [build_model(m[0], cfg, logs, multi, known) for m, cfg in zip(settings, cfgs)]
+    mcp_hub = hub_from_config(read_config(a.config), a.mcp_config) if a.config else None   # serve/mcp.py:
+    if mcp_hub is not None:                                                       # every Service; a bad entry
+        print(f"[server] starting {len(mcp_hub.servers)} MCP server{'s' * (len(mcp_hub.servers) != 1)} for the web "
+              f"app's chat: {', '.join(mcp_hub.servers)}", flush=True)            # stops before the loading
+        mcp_hub.start()
+        atexit.register(mcp_hub.close)                    # the servers it started end with it
+    services = [build_model(m[0], cfg, logs, multi, known, mcp_hub=mcp_hub) for m, cfg in zip(settings, cfgs)]
     check_models(services)
     router = Router(services, *model_cache_plan(a, services))
     svc = router.front
