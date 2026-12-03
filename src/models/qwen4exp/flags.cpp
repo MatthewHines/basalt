@@ -31,9 +31,8 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--loop-adapter") o.loop_adapter = args.next("--loop-adapter");
     else if (a == "--loop-passes") o.loop_passes = std::atoi(args.next("--loop-passes"));
     else if (a == "--loop-cd-omega") o.loop_cd_omega = std::atof(args.next("--loop-cd-omega"));
-    else if (a == "--loop-prefill") o.loop_prefill = -1;
-    else if (a == "--no-loop-prefill") o.loop_prefill = 0;
-    else if (a == "--loop-prefill-passes") o.loop_prefill = std::atoi(args.next("--loop-prefill-passes"));
+    else if (a == "--loop-prefill") o.loop_prefill = true;
+    else if (a == "--no-loop-prefill") o.loop_prefill = false;
     else if (a == "--ple-io") o.ple_io = args.next("--ple-io");
     else if (a == "--ple-row-cache") o.ple_row_cache = std::atoll(args.next("--ple-row-cache"));
     else if (a == "--ple-inflight") o.ple_inflight = std::atoi(args.next("--ple-inflight"));

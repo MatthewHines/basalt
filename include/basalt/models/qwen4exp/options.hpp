@@ -15,9 +15,9 @@ struct Options : CommonOptions {
     /// core layers `[core_start, core_end)` for T passes. Empty (default) = stock forward, byte-identical.
     std::string loop_adapter;
     int loop_passes = 2;              ///< T over the core (`2..8`); only meaningful with `--loop-adapter`
-    int loop_prefill = -1;            ///< prefill itinerary with --loop-adapter: -1 follow --loop-passes (default),
-                                      ///< 0 plain pass-0 (upstream-PR-style), N >= 1 run the looped schedule with N
-                                      ///< total passes (1 = pass-0 LoRA conditioning, no core repetition).
+    bool loop_prefill = true;         ///< run the prompt prefill through the looped itinerary (`--no-loop-prefill`:
+                                      ///< plain pass-0 prefill, upstream-PR-style; the extra passes' state then starts
+                                      ///< empty at the first decoded token). Only meaningful with `--loop-adapter`.
     double loop_cd_omega = 0.0;       ///< optional ratio-preserving LoopCD-Hidden after the last pass (default off)
     std::string dump_residual;
     /// The head input, `bb.mixed`.  It exists so the head can be SPLIT: steps 1-4 (the per-stream norm, the two
