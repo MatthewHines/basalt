@@ -22,11 +22,6 @@ from serve.api.responses import error_body as responses_error_body
 from serve import ROOT
 from serve.api.anthropic import anthropic_collect, anthropic_events
 from serve.api.documents import sources as document_sources
-from serve.ecm import home as ecm_home
-from serve.ecm import ping as ecm_ping
-from serve.ecm import heal as ecm_heal
-from serve.ecm import lifecycle as ecm_lifecycle
-from serve.ecm import client as ecm_client
 from serve.engine.errors import ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
@@ -116,17 +111,6 @@ def _clean_log_token(text: str, limit: int = 64) -> str:
     """Strip ASCII control characters and bound length before printing an untrusted identifier."""
     clean = re.sub(r"[\x00-\x1f\x7f]+", " ", text).strip()
     return clean[:limit] + ("..." if len(clean) > limit else "")
-
-def _ecm_watch(shown) -> dict:
-    """One armed lifecycle read for the operator routes (serve/ecm/lifecycle.py):
-    holders + alarms + once-per-episode ledger entries. Read-only by construction -
-    it never boots, wakes, or reaps; swarm-ctl keeps the verbs."""
-    return ecm_lifecycle.observe(
-        status_reader=shown.v1_status,
-        models_reader=lambda: ecm_client.get_json(ecm_lifecycle.GUEST_MODELS_URL,
-                                                  timeout=2.0),
-        log_path=ecm_home.decision_log_path())
-
 
 def make_handler(target: Service | Router):
     router = target if isinstance(target, Router) else Router([target])
@@ -573,21 +557,6 @@ def make_handler(target: Service | Router):
             elif path == "/v1/status":
                 if self._authorized():
                     self._json(200, {**router.shown().v1_status(), "models": router.models(), "swap": router.swap_status()})
-            elif path == "/v1/ecm/ping":
-                # operator health (PING-CONTRACT): no auth, like /health - loopback-facing
-                # and read-only; attribution rides every reply via send_response.
-                # W2-4a: the ping answers with the lifecycle watch ARMED (holders + alarms
-                # + episode entries) - one read, the whole card story (§6.3).
-                shown = router.shown()
-                code, body = ecm_ping.build(shown.model, shown.v1_status,
-                                            log_path=ecm_home.decision_log_path(),
-                                            watch=_ecm_watch(shown))
-                self._json(code, body)
-            elif path == "/v1/ecm":
-                shown = router.shown()
-                self._json(200, ecm_ping.table(shown.model, shown.v1_status,
-                                               log_path=ecm_home.decision_log_path(),
-                                               watch=_ecm_watch(shown)))
             else:
                 self._json(404, {"error": {"message": "not found"}})
 
@@ -720,63 +689,6 @@ def make_handler(target: Service | Router):
                         self._json(200, router.live.answer_now(rid, None if rid else self._session_id(req)))
                     except AnswerNowRefused as e:
                         self._json(e.status, e.body())
-                    return
-                if path == "/v1/ecm/heal":
-                    # ONE heal policy (ECM-W2-DESIGN §4): the pure decision lives in
-                    # serve/ecm/heal.py; here only plumbing - driver truth, self-verbs over
-                    # the client seam (the 415 law binds the ECM to ITSELF), and the
-                    # window guard read from its mounted side. 202 = queued, like /v1/vram:
-                    # the ledger entries (heal.required -> heal.replanned) are the truth.
-                    shown = router.shown()
-                    base = f"http://127.0.0.1:{self.server.server_address[1]}"
-
-                    def _unload() -> None:
-                        ecm_client.post_json(f"{base}/v1/unload", timeout=30)
-
-                    def _load() -> None:
-                        ecm_client.post_json(f"{base}/v1/load", timeout=180)
-
-                    def _wait_loaded() -> None:
-                        deadline = time.time() + 300
-                        while time.time() < deadline:
-                            st = ecm_client.get_json(f"{base}/v1/status", timeout=5)
-                            if isinstance(st, dict) and st.get("loaded"):
-                                return
-                            time.sleep(3)
-                        raise TimeoutError("primary did not reach loaded within 300 s")
-
-                    def _driver_free() -> int | None:
-                        # ONE driver-truth reader (serve/ecm/lifecycle.py), generous
-                        # timeout here: a verb may wait on a busy card, a ping may not.
-                        return ecm_lifecycle.driver_free(
-                            getattr(shown, "gpu_index", 0), timeout=8.0)
-
-                    def _window_guard() -> str | None:
-                        root = "/out/window/inkling"  # the bind's container side; the open predicate is swarm-ctl's C5/D4 law
-                        try:
-                            names = sorted(os.listdir(root))
-                        except OSError as exc:
-                            return f"window state unreadable at {root} ({exc}) - refusing to heal blind"
-                        for name in names:
-                            sj = os.path.join(root, name, "state.json")
-                            if not os.path.isfile(sj):
-                                continue
-                            try:
-                                with open(sj, encoding="utf-8") as fh:
-                                    d = json.load(fh)
-                            except (OSError, ValueError):
-                                return f"window {name}: state.json unreadable - refusing to heal over a window we cannot rule"
-                            if d.get("returned", "0") == "0" and d.get("abandoned", "0") != "1":
-                                return f"a window is OPEN ({name}) - re-plan AFTER hand-back"
-                        return None
-
-                    entry = ecm_heal.replan(
-                        status_reader=shown.v1_status, free_reader=_driver_free,
-                        unload=_unload, load=_load, wait_loaded=_wait_loaded,
-                        log_path=ecm_home.decision_log_path(), guards=(_window_guard,),
-                        spawn=lambda work: threading.Thread(target=work, daemon=True).start())
-                    self._json(202 if entry.get("event") == "heal.required" else 200,
-                               {"decision": entry})
                     return
                 if path == "/v1/vram":                       # resize the VRAM reserve
                     r = req.get("reserve_mib")
