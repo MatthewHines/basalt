@@ -25,8 +25,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))   # also runnable a
 from serve import ROOT, service  # noqa: E402
 from serve.config import (build_parser, check_engine_flags,  # noqa: E402
                           engine_flags_of, grammar_words, kv_rails_words, model_line, model_settings, more_samplers_on,
-                          rails_clock_spoken, sampling_defaults_from_config, sampling_items, shared_line, slots_text,
-                          start_items, with_spec)
+                          rails_clock_spoken, read_config, sampling_defaults_from_config, sampling_items, shared_line,
+                          slots_text, start_items, with_spec)
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import suspend  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
@@ -38,6 +38,7 @@ from serve.engine.vision import (EngineVision, Vision, check_gpu, child_env, eng
                                  gpu_text, gpus_in_play, model_plan, vision_card, vision_env, vision_item)
 from serve.models import dialect_for  # noqa: E402
 from serve.handler import Server, serve  # noqa: E402
+from serve.mcp import hub_from_config  # noqa: E402
 from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file, api_key_of,  # noqa: E402
                             exposed_without_key, lan_addresses, origins_of)
 from serve.router import Router  # noqa: E402
@@ -326,6 +327,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect, video_max_tokens=a.video_max_tokens,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
+    svc.mcp = hub_from_config(read_config(a.config), None) if a.config else None   # serve/mcp.py: a bad entry stops here,
+    #                                                                              # before the minutes of loading
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0

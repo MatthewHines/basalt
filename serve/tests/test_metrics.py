@@ -196,8 +196,8 @@ class Http(unittest.TestCase):
         self.assertEqual(self.svc.waiting, {})
 
     def test_the_removed_endpoints_are_gone(self):
-        for path in ("/api/requests", "/settings", "/config", "/mcp"):
-            self.assertEqual(self.call(path)[0], 404, path)
+        for path in ("/api/requests", "/settings", "/config"):
+            self.assertEqual(self.call(path)[0], 404, path)   # /mcp returned with serve/mcp.py (web-app Tools)
 
     def test_api_monitor_shell_and_empty_trace(self):
         with urllib.request.urlopen(self.base + "/api-monitor", timeout=10) as r:

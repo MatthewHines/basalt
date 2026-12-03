@@ -28,7 +28,7 @@ from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bia
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
 from serve.frontend import anthropic_to_messages, forced_call, openai_to_messages
-from serve.api.openai import checked_return_progress, openai_chunks, openai_collect
+from serve.api.openai import checked_return_progress, openai_chunks, openai_collect, run_with_mcp
 from serve.api.responses import ResponsesError
 from serve.prompt import CTX_SLACK, PromptText, primed
 from serve.security import host_allowed, host_names_for, key_matches, origin_allowed, peer_of, remote_reason
@@ -473,6 +473,11 @@ def make_handler(target: Service | Router):
                 if rid is not None and data is None:
                     return self._json(404, {"error": {"message": "request not found"}})
                 return self._json(200, data)
+            if path == "/mcp":
+                # the MCP servers, their state and tools (the web app's switch and Monitor card)
+                if self._authorized():
+                    self._json(200, svc.mcp.status() if svc.mcp else {"servers": [], "tools": 0})
+                return
             if path == "/metrics":
                 if self._authorized():
                     qs = parse_qs(urlsplit(self.path).query)
@@ -921,18 +926,32 @@ def make_handler(target: Service | Router):
             req[LOGPROBS_KEY] = checked_logprobs(req)         # and a bad logprobs / top_logprobs
             self._take_turn(bool(req.get("stream")))
             self.svc.load()
+            use_mcp = req.get("mcp") is True and self.svc.mcp is not None      # the web app's opt-in (serve/mcp.py)
+            own = {t.get("name") for t in tools or [] if isinstance(t, dict)}   # a second line of defence
+            extra: list[dict] = []                                # the MCP tools the request was offered
+            if use_mcp:
+                if not self._own_page("MCP tools can be used"):   # tools run with the user's rights on this PC
+                    return
+                self.svc.mcp.wait(10)                                  # servers still starting (only right after start)
+                extra = self.svc.mcp.template_tools(exclude=own)       # the request's own tools win a name clash
+                use_mcp = bool(extra)
+                tools = (tools or []) + extra or None
             req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
             req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
                 tools, req.get("tool_choice"), req.get("tools"), req.get("response_format")))
             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
             stop_strings(req)                                 # likewise a bad stop
+            max_req = max_new                                        # 0/-1: the rest; run_with_mcp re-reads it
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
                                                  image_access=self._image_access())
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
+            run = run_with_mcp(self.svc, self.svc.mcp, messages, tools, kw, ids, thinking, max_new, max_req, req,
+                               cancel, {t["name"] for t in extra}, force=force, session=self._session_id(req),
+                               live=self.live, stream_tools=bool(req.get("stream"))) if use_mcp and self.svc.mcp else None
             chunks = primed(self.svc.monitor.capture(
                 openai_chunks(self.svc, req, ids, thinking, tools, max_new, cancel, force=force,
-                              session=self._session_id(req), live=self.live), "openai"), ids)
+                              session=self._session_id(req), live=self.live, run=run), "openai"), ids)
             if not req.get("stream"):
                 return self._json(200, openai_collect(chunks))
             self._sse()

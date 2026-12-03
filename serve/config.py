@@ -156,6 +156,7 @@ class ModelEntry:
 class ConfigFile:
     server_argv: list[str]
     models: list[ModelEntry]
+    raw: dict | None = None                          # the file's object (serve/mcp.py reads mcp_servers and mcp)
 
 
 def option_words(where: str, key, value, act, here: Path) -> list[str]:
@@ -221,7 +222,7 @@ def read_config(path: str) -> dict:
         new = old.with_name(f"{old.stem}.v{CONFIG_VERSION}{old.suffix}")
         raise ValueError(f"Basalt requires v{CONFIG_VERSION} config, please upgrade: "
                          f"python3 {ROOT / 'tools/migrations/config_v1_to_v2.py'} {old} -o {new}")
-    extra = set(raw) - {"version", "server", "engine", "models"}
+    extra = set(raw) - {"version", "server", "engine", "models", "mcp", "mcp_servers", "mcpServers"}
     if extra:
         raise ValueError(f"unexpected key {sorted(extra)[0]!r}")
     return raw
@@ -287,7 +288,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]
         own_words = [w for words in entry_engine.values() for w in words]
         models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words))
-    return ConfigFile(server_argv, models)
+    return ConfigFile(server_argv, models, raw)
 
 
 def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) -> list[tuple]:
