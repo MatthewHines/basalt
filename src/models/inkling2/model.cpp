@@ -5,6 +5,7 @@
 #include "models/inkling2/caches.hpp"
 #include "models/inkling2/model.hpp"
 
+#include "basalt/core/elastic_kv.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/core/loader.hpp"
@@ -666,7 +667,7 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                                         (dspark_ ? dspark_session_bytes(pack_) : 0)) * n_sess;
             if (spare + base_cost + plan_margin >= room)
                 return fail("inkling2: no room for a session even with no KV after the experts (the whole tables would be " + std::to_string(full_e >> 20) + " MiB): free " + std::to_string(free_b >> 20) + " MiB, --max-context " + std::to_string(want) + " does not fit");
-            const uint64_t shared0 = shared_bytes(g, dspark_ != nullptr, true);   // the scratch every slot shares, charged once
+            const uint64_t shared0 = shared_bytes(g, dspark_ != nullptr, true, n_sess);   // the scratch every slot shares, charged once
             // full-residency cost = EXACTLY what boot bills: the pool's kept + least, plus the rebase ask of the
             // sessions after the first. Pricing it any cheaper (the pool's virtual least alone) passed p3 here and
             // let the measured rebase refuse it (11-30) — admission and boot now read the same number.
