@@ -308,6 +308,7 @@ private:
     uint64_t spare_ = 0;   ///< --vram-reserve-mib: the free VRAM the copies leave (0: each step's own default)
     bool lent_ = false;
     bool wedged_ = false;
+    bool elastic_ = false;
     int64_t kv_res_ = 0;   // --kv-resident cells per attention layer (0: all on the card)
     bool kv_rewarm_exact_ = false;   // --kv-rewarm-exact (KV-R3): exact-span wake rewarm
     int64_t kv_idle_s_ = 0;         // --kv-idle-demote-seconds (S2; 0: retire policy off)
