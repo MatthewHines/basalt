@@ -25,8 +25,12 @@ bool Prefill::Run::Chunk::Experts::fp4_fused() {
     fp4::plan_blocks(off_dev, E, fp.tile_off, fp.blk_off, m.cs);
     const auto& f = lay.fmt[(size_t) l];
     const size_t per = (size_t) std::min<int>(fp4::kMaxBatch, std::max(1, m.ring / 3));
-    size_t k = seq_start[(size_t) l];
-    const size_t kend = seq_start[(size_t) l + 1];
+    // the seq_start rows are keyed by PLAN STEP, not layer (experts.hpp): a looped core visits a
+    // core layer once per pass and routes it differently each time (the router LoRA), so the
+    // streamed walk must read THIS visit's row.  Upstream wrote this path pre-loop, where step ==
+    // layer and the two spellings agree.
+    size_t k = seq_start[sidx];
+    const size_t kend = seq_start[sidx + 1];
     for (int32_t e = 0; e < E;) {
         fp4::Batch b;
         const int32_t e0 = e;
