@@ -69,10 +69,9 @@ struct Prefill::Run {
     const int32_t prev0[2] = {prev[0], prev[1]};
     // a looped adapter runs the prompt through the plan's itinerary (Strata's contract: prefill and decode are
     // two implementations of the same model function); unloaded, the plan is the plain [LB, LE) range
-    const bool loop_on = basalt::kernels::loop_adapter().loaded() && basalt::kernels::loop_adapter().prefill_loop;
+    const bool loop_on = basalt::kernels::loop_adapter().loaded();
     const std::vector<basalt::kernels::LoopStep> loop_plan =
-        basalt::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, owner.stage_lb_, owner.stage_le_,
-                                             /*plain=*/ !loop_on);
+        basalt::kernels::build_loop_schedule(g.n_layers, g.qsa_interval, owner.stage_lb_, owner.stage_le_);
     std::string ple_next_err;
     std::future<bool> ple_next;             // declared after everything it reads: an early return waits for it
     int ple_buf = 0;

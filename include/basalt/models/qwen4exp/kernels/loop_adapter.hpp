@@ -73,8 +73,6 @@ struct LoopAdapter {
     int total_lora_hooks = 0;
     std::string mode = "gated_workspace";
     std::string ckpt_path;
-    bool prefill_loop = true;  ///< false (`--no-loop-prefill`): the prompt prefill runs the plain pass-0
-                               ///< itinerary; decode still runs the looped schedule (review 12-02 knob).
 
     bool loaded() const { return is_loaded && num_passes >= 2; }
     int core_len() const { return core_end - core_start; }
@@ -103,9 +101,6 @@ struct LoopAdapter {
 /// Global loaded loop adapter (unloaded by default).
 const LoopAdapter& loop_adapter();
 
-/// Whether the prompt prefill runs the looped itinerary (`--loop-prefill`, default true).
-void loop_adapter_set_prefill_loop(bool on);
-
 /// Load adapter checkpoint (`.safetensors` + optional sibling `.json`), pre-fold all pass gates for
 /// `num_passes`, and upload FP32 weights + tiny fixed scratch buffers to the current CUDA device.
 bool loop_adapter_load(const std::string& safetensors_path, int num_passes, float cd_omega, int64_t n_layers,
@@ -119,10 +114,8 @@ int64_t loop_extra_gdn_slots(int64_t layer_lo, int64_t layer_hi, int64_t qsa_int
 int64_t loop_extra_qsa_slots(int64_t layer_lo, int64_t layer_hi, int64_t qsa_interval);
 
 /// Build the ordered execution schedule for `[layer_lo, layer_hi)`.
-/// When unloaded (or when `plain` is forced by `--no-loop-prefill`), returns
-/// `[layer_lo, ..., layer_hi - 1]` with `pass = 0` and standard state ordinals.
-std::vector<LoopStep> build_loop_schedule(int64_t n_layers, int64_t qsa_interval, int64_t layer_lo,
-                                          int64_t layer_hi, bool plain = false);
+/// When unloaded, returns `[layer_lo, ..., layer_hi - 1]` with `pass = 0` and standard state ordinals.
+std::vector<LoopStep> build_loop_schedule(int64_t n_layers, int64_t qsa_interval, int64_t layer_lo, int64_t layer_hi);
 
 /// Anchor-grounded 4-stream HCWorkspaceEntry for `pass_idx = pass - 1` (`0 .. T-2`).
 /// `anchor`, `m_prev`, `R_out` are `[n_tok, hc_dim]` contiguous FP32 on device (`R_out` may alias `m_prev`).
