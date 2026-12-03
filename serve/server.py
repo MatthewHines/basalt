@@ -11,6 +11,7 @@ context are rejected with a 400, never truncated.
 """
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import signal
@@ -327,8 +328,13 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   grammar_engine=bool(a.mock_engine or has_grammar), dialect=dialect, video_max_tokens=a.video_max_tokens,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
-    svc.mcp = hub_from_config(read_config(a.config), None) if a.config else None   # serve/mcp.py: a bad entry stops here,
-    #                                                                              # before the minutes of loading
+    svc.mcp = hub_from_config(read_config(a.config), None) if a.config else None   # serve/mcp.py: a bad entry stops
+    #  here, before the minutes of loading
+    if svc.mcp is not None:
+        print(f"[server] starting {len(svc.mcp.servers)} MCP server{'s' * (len(svc.mcp.servers) != 1)} for the web "
+              f"app's chat: {', '.join(svc.mcp.servers)}", flush=True)
+        svc.mcp.start()
+        atexit.register(svc.mcp.close)                    # the servers it started end with it
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0
